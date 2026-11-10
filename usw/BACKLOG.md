@@ -12,7 +12,7 @@
 | [AUD-F04](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F04.md) | Продолжение сохранённой операции описано не до конца. Функциональный пробел |
 | [AUD-S02](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S02.md) | Writer не различает прежний и подставленный обычный каталог |
 
-## P2 — 35 карточек
+## P2 — 33 карточки
 
 | Карточка | Предмет |
 | --- | --- |
@@ -40,14 +40,12 @@
 | [AUD-S12](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S12.md) | Успешный upgrade оставляет снятые с поставки skills |
 | [AUD-S13](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S13.md) | Явно пустой `--runner` не перекрывает переменную окружения |
 | [AUD-S14](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S14.md) | Transcript теряет исходный вывод упавшего runner |
-| [AUD-T01](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T01.md) | Текст неизвестного YAML-поля становится управляющими настройками |
 | [AUD-T02](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T02.md) | Кавычки вокруг ключа отключают его смысл и проверку дубликатов |
 | [AUD-T03](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T03.md) | Quoted scalar записывается в каталог с другим именем |
 | [AUD-T04](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T04.md) | Валидатор относительных roots принимает Windows drive paths |
 | [AUD-T05](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T05.md) | Unicode-разделители строк ломают сохранение exact input |
 | [AUD-T06](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T06.md) | Принятая парсером дата позволяет Show записать невалидный router |
 | [AUD-T07](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T07.md) | Custom discovery может не предоставить данные для обязательного voting |
-| [AUD-T08](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-T08.md) | Две действующие спецификации назначают разные места recovery state |
 | [AUD-I15](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I15.md) | Проверка зависимостей и исходы dev-test |
 | [AUD-I25](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I25.md) | Проверка macOS и Windows в CI |
 | [AUD-I26](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I26.md) | Область проверки реализации в конвейере ролей |
@@ -67,7 +65,7 @@
 | [AUD-I10](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I10.md) | Критерии результата и ограничение повторных исправлений |
 | [AUD-I11](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I11.md) | Неполные результаты параллельных проверок |
 | [AUD-I12](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I12.md) | Выбор альтернатив и обработка зависимых элементов |
-| [AUD-I13](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I13.md) | Разрешения на внешние действия и ожидание событий |
+| [AUD-I13](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I13.md) | Разрешения на внешние действия и ожидание событий; [external-event-wait](../openspec/changes/archive/2026-11-10-condition-external-event-resume/proposal.md) уточнён, остальные подпункты открыты |
 | [AUD-I14](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I14.md) | Каталог рецептов и повторное использование возможностей |
 | [AUD-I17](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I17.md) | Область чтения, origin продолжения и структура готовых flow |
 | [AUD-I18](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I18.md) | Самодостаточные примеры flow |
