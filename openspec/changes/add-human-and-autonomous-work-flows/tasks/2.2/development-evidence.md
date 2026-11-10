@@ -1,0 +1,9 @@
+# Development evidence: 2.2
+
+Writer authority: Development only (AgentMiracle).
+
+| Evidence ID | Contract revision | Source identity | Check | Result | Timestamp |
+|---|---|---|---|---|---|
+| work-flows-2.2-development-r1 | `work-flows-2.2-r1` | `usw-source-v1:4cf1405964338e813f388afc0956d6bb676081067e70ad757eea21108aa97736` | Смысловая сверка docs/profile по риску, 60 относительных ссылок, LF/whitespace, byte-compare с primary | Ссылки существуют; goal/retro побайтово равны primary, модели/финальные критерии сохранены; архив не live-validator | 2026-11-10T21:46:47+00:00 |
+
+Границы: авторская локальная проверка, не Testing/Delivery и не живой запуск команды.

@@ -1,0 +1,35 @@
+# Internal review receipt: финальный Critic
+
+- Gate: `internal`; Owner role: `Testing` (организационная роль — критик); Subject: `change/add-human-and-autonomous-work-flows`.
+- Reviewed scope: финальные lifecycle/feedback/quality контракты текущего bounded ремонта по тексту и локальным proofs; Product source identity из Dev/Testing: `usw-source-v1:4cf1405964338e813f388afc0956d6bb676081067e70ad757eea21108aa97736`.
+- Previous attempt or receipt: [work-flows-c1-transition-development-testing-agentmiracle-20261110T214921Z](work-flows-c1-transition-development-testing-agentmiracle-20261110T214921Z.md); Reviewer: AgentMiracle, независимая сессия `/root/flow_final_critic`.
+- Verdict: `accepted`; Timestamp: 2026-11-10T21:53:16+00:00.
+- Evidence IDs (просмотр существующих записей): `work-flows-1.1-development-r1`, `work-flows-1.1-testing-r1`, `work-flows-2.1-development-r1`, `work-flows-2.1-testing-r1`, `work-flows-2.2-development-r1`, `work-flows-2.2-testing-r1`, `work-flows-3.1-development-r1`, `work-flows-3.1-testing-r1`; Findings: none в указанном scope. Собственного rerun тестов/validate не было; live-team, установка, fresh-session pilot и Delivery не проверены.
+
+- Reviewed artifact identity: `docs/goals/usw-improvement-team-next-run.md` — SHA-256 `f27c3fd965c8385843b0eabd2efed284a263d803d83513b2578388737347a8cd`.
+- Reviewed artifact identity: `docs/superpowers/specs/2026-11-10-agent-team-contracts-design.md` — SHA-256 `9ebd21c0bf293364ff495423605f903dcb0acfbf1f9e416541a8bb21752206e5`.
+- Reviewed artifact identity: `docs/superpowers/specs/2026-11-10-agent-team-guardrails-design.md` — SHA-256 `b93fbaa23722de0fbea6150e3f0c002b9ae1a9741d22efa3c518fa077e8c063d`.
+- Reviewed artifact identity: `docs/superpowers/specs/2026-11-10-agent-team-process-design.md` — SHA-256 `466f01170e29469e4ac54b42d4608f233becc12a301e60b88415f4db7c72fb52`.
+- Reviewed artifact identity: `docs/work-delivery-flows.md` — SHA-256 `04483473bde9596fa5abb8b7cec73e9e5f69258bea7b843ca714987da54d8f3b`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/design.md` — SHA-256 `fd836cf7f59f3bc41f87bd80bedb0827113d5d2fac46645aafaec83136c1900a`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/specs/work-delivery-flows/spec.md` — SHA-256 `4d2784b00cee1b0cbd9ff7491285ae4dcbfa652b989d2e0ab6ac65d82edcfc18`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks.md` — SHA-256 `5767fdef3e188087f17a37173337cb1e543fc74c173f6de98fadf8eefe0d09ad`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/1.1/development-evidence.md` — SHA-256 `6ea26f6a36e920c6c3ae6f1b8acdfeb5cc24eceade31f30a0318bbea5b6673d1`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/1.1/task.md` — SHA-256 `602c43dc7e25e7b53d00b38b901412a1b11daafec2896be1618c2ded5c376c16`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/1.1/testing-evidence.md` — SHA-256 `886325164388f40be2edda6b3eb4aef613e88ce55369a226e7ce3821cefb5adc`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.1/development-evidence.md` — SHA-256 `991cdf98db87eb90f5655d5c98a0a3ac73f860018d39a0a8784e749d6375ca2f`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.1/task.md` — SHA-256 `d8dd2a86bc227caa99f531e82a03e4651f648cd8c115854f82566e7ac2a7123a`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.1/testing-evidence.md` — SHA-256 `1d039f20f94fc9c86ac1481583069e00210e66ad9f607c8d44e66f44c1e28618`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.2/development-evidence.md` — SHA-256 `8d890f210a206b0e95a7b68e81586a0112065538727e02b3836467755e0147a5`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.2/task.md` — SHA-256 `b869e886ca9ce92731c6a33f7c331bfec7a60c1eb5cb4427fcf4dddc003bbc0e`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/2.2/testing-evidence.md` — SHA-256 `befab17d682362fb22026d4f7236b56612b654de787ad3700ff0c4fc04fdc379`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/3.1/development-evidence.md` — SHA-256 `c27f94e02f93033dc24e06e95076d7ed98e457f9ee945bc4260b16d80b5f9346`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/3.1/task.md` — SHA-256 `5bf26d3856dac6e9816ba3f82327b1f94da12286dce9e1ca758c3710deba8085`.
+- Reviewed artifact identity: `openspec/changes/add-human-and-autonomous-work-flows/tasks/3.1/testing-evidence.md` — SHA-256 `cf87ca061139abc4c3863f4f8dc102a756e44400a19d5699bf9481e3ad88f469`.
+- Reviewed artifact identity: `openspec/specs/execution-artifacts/spec.md` — SHA-256 `02b712c178a7083beab91b3442cd1d5e4c8005df446cb74e2151483aa8fb5605`.
+- Reviewed artifact identity: `openspec/specs/live-operation-state/spec.md` — SHA-256 `e6fe4caa5dd4ad1d6336aa0b9cf2f1160603bd641ef59b9e07aafd3e638f92d3`.
+- Reviewed artifact identity: `usw/flows/autonomous-team-work/FLOW.md` — SHA-256 `21a172b8f4c82f4cdacb83a47ebfd0899f89469e6a10fd6a5dc0d95b6c33c0f6`.
+- Reviewed artifact identity: `usw/flows/autonomous-team-work/protocol.md` — SHA-256 `e8e62b67b7f1dfff5ff9efca0c71be41387a2ce7a7e61879f1f8503120061688`.
+- Reviewed artifact identity: `usw/flows/human-guided-work/FLOW.md` — SHA-256 `331013637e532f0aa51c9d4cd1b9c46073ec5d83bac1ec7be292ef9aea28f27a`.
+- Reviewed artifact identity: `usw/flows/human-guided-work/protocol.md` — SHA-256 `e8e62b67b7f1dfff5ff9efca0c71be41387a2ce7a7e61879f1f8503120061688`.
+- Reviewed artifact identity: `usw/reviews/change/add-human-and-autonomous-work-flows/work-flows-c1-transition-development-testing-agentmiracle-20261110T214921Z.md` — SHA-256 `eb5856bc0fd3f8b82460ec8ead25be19c0b4b5443a37998c0ed8e19913222c87`.
