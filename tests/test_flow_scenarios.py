@@ -17,6 +17,24 @@ RUNNER_SPEC.loader.exec_module(RUNNER)
 
 
 class TextFlowContractTests(unittest.TestCase):
+    def test_scoped_review_fix_has_stable_contract_structure(self):
+        flow = (ROOT / "usw/flows/review-fix-and-backlog.md").read_text(
+            encoding="utf-8"
+        )
+        spec_path = ROOT / "openspec/specs/scoped-review-fix/spec.md"
+        self.assertTrue(spec_path.is_file())
+        spec = spec_path.read_text(encoding="utf-8")
+        self.assertIn("openspec/specs/scoped-review-fix/spec.md", flow)
+        for marker in ("`Scope`", "`Input`", "Reviewer A", "Reviewer B"):
+            self.assertIn(marker, flow)
+        for marker in ("`FIX NOW`", "`BACKLOG`", "`DISMISS`", "`ASK HUMAN`",
+                       "`.usw/BACKLOG.md`", "`completed`", "`partial`"):
+            self.assertIn(marker, flow)
+        for number in range(1, 8):
+            self.assertIn(f"\n{number}. ", flow)
+        self.assertEqual(1, spec.count("### Requirement:"))
+        self.assertEqual(4, spec.count("#### Scenario:"))
+
     def test_review_walkthrough_continuation_keeps_resolved_origin(self):
         content = (ROOT / "usw/flows/review-walkthrough/FLOW.md").read_text(
             encoding="utf-8"

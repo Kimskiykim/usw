@@ -15,3 +15,5 @@
 текстом и resolver, отдельное модельное исполнение shared не проверялось.
 Остальные части — evidence-read `review-fix-and-backlog` и структура
 `opsx-intent2spec` — остаются открытыми; карточка в backlog.
+Часть evidence-read ведётся в
+[`allow-linked-review-evidence`](../../openspec/changes/allow-linked-review-evidence/proposal.md).
