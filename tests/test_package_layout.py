@@ -8,6 +8,19 @@ ROOT = Path(__file__).parents[1]
 
 
 class PackageLayoutTests(unittest.TestCase):
+    def test_text_flow_spec_keeps_cli_boundary_tokens(self):
+        spec = (ROOT / "openspec/specs/text-flow-execution/spec.md").read_text(encoding="utf-8")
+        requirement = spec.split("### Requirement: CLI отделяет options от буквального input", 1)[1].split("### Requirement:", 1)[0]
+        for token in ("`--`", "`--origin`", "`--experimental-structured`"):
+            self.assertIn(token, requirement)
+
+    def test_input_preflight_example_contains_both_stop_statuses(self):
+        recipe = (ROOT / "skills/usw-create-flow/references/recipes/input-preflight.md").read_text(encoding="utf-8")
+        example = recipe.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+        self.assertIn("GATE", example)
+        self.assertIn("`decision_required`", example)
+        self.assertIn("`blocked`", example)
+
     def test_shipped_flow_entrypoints_have_canonical_frontmatter(self):
         flows = ROOT / "usw/flows"
         paths = list(flows.glob("*.md")) + list(flows.glob("*/FLOW.md"))

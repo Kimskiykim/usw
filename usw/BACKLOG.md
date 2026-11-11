@@ -34,7 +34,6 @@
 | [AUD-S05](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S05.md) | Регистр имени обходит запрет записи в `.git` |
 | [AUD-S06](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S06.md) | Pathname lock открывает заранее существующую ссылку |
 | [AUD-S07](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S07.md) | Изменение `flows.root` во время staging обнаруживается после записи |
-| [AUD-S08](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S08.md) | CLI принимает буквальный input за управляющую опцию |
 | [AUD-S09](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S09.md) | Ошибка кодировки stdout скрывает уже состоявшуюся запись |
 | [AUD-S11](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S11.md) | Путь установки может совпасть с источником и уничтожить его |
 | [AUD-S12](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S12.md) | Успешный upgrade оставляет снятые с поставки skills |
@@ -65,7 +64,7 @@
 | [AUD-I10](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I10.md) | Критерии результата и ограничение повторных исправлений |
 | [AUD-I11](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I11.md) | Неполные результаты параллельных проверок |
 | [AUD-I12](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I12.md) | Выбор альтернатив и обработка зависимых элементов |
-| [AUD-I13](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I13.md) | Разрешения на внешние действия и ожидание событий; [external-event-wait](../openspec/changes/archive/2026-11-10-condition-external-event-resume/proposal.md) уточнён, остальные подпункты открыты |
+| [AUD-I13](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I13.md) | Разрешения на внешние действия и ожидание событий; [external-event-wait](../openspec/changes/archive/2026-11-10-condition-external-event-resume/proposal.md) уточнён, [input-preflight](../openspec/changes/route-missing-input-by-owner/proposal.md) подготовлен к приёмке, external-action-approval открыт |
 | [AUD-I14](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I14.md) | Каталог рецептов и повторное использование возможностей |
 | [AUD-I17](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I17.md) | Область чтения, origin продолжения и структура готовых flow |
 | [AUD-I18](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-I18.md) | Самодостаточные примеры flow |

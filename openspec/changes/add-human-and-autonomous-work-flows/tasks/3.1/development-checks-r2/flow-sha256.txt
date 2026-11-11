@@ -1,0 +1,6 @@
+331013637e532f0aa51c9d4cd1b9c46073ec5d83bac1ec7be292ef9aea28f27a  usw/flows/human-guided-work/FLOW.md
+e8e62b67b7f1dfff5ff9efca0c71be41387a2ce7a7e61879f1f8503120061688  usw/flows/human-guided-work/protocol.md
+231c6ce376c5d57283d36fdb3bfc6dd72c805f8f42b5feab8c494ea31ff1e0b9  usw/flows/human-guided-work/scripts/check_context.py
+21a172b8f4c82f4cdacb83a47ebfd0899f89469e6a10fd6a5dc0d95b6c33c0f6  usw/flows/autonomous-team-work/FLOW.md
+e8e62b67b7f1dfff5ff9efca0c71be41387a2ce7a7e61879f1f8503120061688  usw/flows/autonomous-team-work/protocol.md
+231c6ce376c5d57283d36fdb3bfc6dd72c805f8f42b5feab8c494ea31ff1e0b9  usw/flows/autonomous-team-work/scripts/check_context.py

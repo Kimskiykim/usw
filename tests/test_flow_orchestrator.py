@@ -709,6 +709,141 @@ class TextFlowRunnerTests(unittest.TestCase):
                     self.assertEqual("structured_runtime_removed", error["error"])
                     self.assertIn("$usw-run-flow", error["detail"])
 
+    def test_cli_preserves_literal_input_after_separator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, shared = self.project(directory)
+            local = project / ".usw/flows"
+            local.mkdir(parents=True)
+            (local / "review.md").write_text("local\n", encoding="utf-8")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            for value in ("  Привет, мир  ", "--experimental-structured", "--origin=local", "--origin", "--orig", "--"):
+                with self.subTest(value=value):
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), "resolve", str(project), str(shared),
+                         "review", "--origin", "shared", "--", value],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual((value, "shared", "shared\n"),
+                                     (report["input"], report["origin"], report["markdown"]))
+
+    def test_cli_literal_separator_survives_each_origin_position(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, shared = self.project(directory)
+            local = project / ".usw/flows"
+            local.mkdir(parents=True)
+            (local / "review.md").write_text("local\n", encoding="utf-8")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            positionals = [str(project), str(shared), "review"]
+            variants = (
+                ("local", ["resolve", *positionals]),
+                ("shared", ["--origin", "shared", "resolve", *positionals]),
+                ("shared", ["resolve", "--origin", "shared", *positionals]),
+                ("shared", ["resolve", *positionals, "--origin", "shared"]),
+            )
+            for origin, args in variants:
+                for value in ("--", "--experimental-structured", "--origin=local", "--origin", "--orig", "  Привет  "):
+                    with self.subTest(args=args, value=value):
+                        result = subprocess.run(
+                            [sys.executable, str(SCRIPT), *args, "--", value],
+                            capture_output=True, text=True,
+                        )
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        report = json.loads(result.stdout)
+                        self.assertEqual((value, origin, origin + "\n"),
+                                         (report["input"], report["origin"], report["markdown"]))
+
+    def test_cli_full_origins_and_local_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, shared = self.project(directory)
+            local = project / ".usw/flows"
+            local.mkdir(parents=True)
+            (local / "review.md").write_text("local\n", encoding="utf-8")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            for origin in ("local", "shared"):
+                for selector in (("--origin", origin), ("--origin=" + origin,)):
+                    for before in (True, False):
+                        with self.subTest(origin=origin, selector=selector, before=before):
+                            args = ["resolve", str(project), str(shared), "review", "точный input"]
+                            args = [*selector, *args] if before else [*args, *selector]
+                            result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
+                            self.assertEqual(0, result.returncode, result.stderr)
+                            report = json.loads(result.stdout)
+                            self.assertEqual((origin, origin + "\n", "точный input"),
+                                             (report["origin"], report["markdown"], report["input"]))
+            result = subprocess.run([sys.executable, str(SCRIPT), "resolve", str(project), str(shared), "review", "input"], capture_output=True, text=True)
+            self.assertEqual("local", json.loads(result.stdout)["origin"])
+
+    def test_cli_rejects_invalid_options_before_resolving_or_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, shared = self.project(directory)
+            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+            commands = {
+                "resolve": [str(project), str(shared), "review", "input"],
+                "inspect": [str(project), str(shared), "review"],
+                "prepare-write": [str(project), "review"],
+                "write": [str(project), "review", "token"],
+            }
+            cases = []
+            for command, args in commands.items():
+                for option in ("--orig", "--unknown"):
+                    cases.extend(([option, "local", command, *args], [command, *args, option, "local"]))
+                cases.extend((["--orig", "local", "--origin", "shared", command, *args],
+                              [command, *args, "--orig", "local", "--origin", "shared"]))
+            for args in cases:
+                with self.subTest(args=args), mock.patch.object(RUNNER, "prepare_markdown_run") as resolve, \
+                     mock.patch.object(RUNNER, "resolve_markdown_flow") as inspect, \
+                     mock.patch.object(RUNNER, "prepare_flow_write") as prepare, \
+                     mock.patch.object(RUNNER, "write_prepared_flow") as write, \
+                     mock.patch.object(sys, "stdin", io.StringIO("payload")), redirect_stderr(io.StringIO()), \
+                     mock.patch("sys.stdout", new_callable=io.StringIO):
+                    with self.assertRaises(SystemExit) as exit_error:
+                        RUNNER.main(args)
+                    self.assertEqual(2, exit_error.exception.code)
+                    resolve.assert_not_called()
+                    inspect.assert_not_called()
+                    prepare.assert_not_called()
+                    write.assert_not_called()
+                    self.assertEqual(0, sys.stdin.tell())
+            self.assertEqual(before, {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()})
+
+    def test_cli_error_priority_and_empty_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, shared = self.project(directory)
+            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            base = ["resolve", str(project), str(shared), "review"]
+            cases = [
+                ([*base, "--experimental-structured", "--origin", "local", "--origin", "shared", "input"], "structured_runtime_removed"),
+                ([*base, "--origin=local", "--unknown", "--origin=shared", "input"], "invalid_flow_origin"),
+                (["--origin", "local", *base, "--origin=shared", "--", "--experimental-structured"], "invalid_flow_origin"),
+                ([*base, "--", ""], "missing_input"),
+                ([*base, "--", "   "], "missing_input"),
+            ]
+            cases.extend(([command], "structured_runtime_removed") for command in sorted(RUNNER.RETIRED_COMMANDS))
+            before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+            for args, error in cases:
+                with self.subTest(args=args):
+                    result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
+                    self.assertEqual(2, result.returncode)
+                    self.assertEqual("", result.stdout)
+                    report = json.loads(result.stderr)
+                    self.assertEqual(error, report["error"])
+                    if error == "structured_runtime_removed":
+                        self.assertIn("$usw-run-flow", report["detail"])
+                    with mock.patch.object(RUNNER, "resolve_markdown_flow") as resolve, \
+                         mock.patch.object(RUNNER, "prepare_flow_write") as prepare, \
+                         mock.patch.object(RUNNER, "write_prepared_flow") as write, \
+                         mock.patch.object(sys, "stdin", io.StringIO("payload")), \
+                         redirect_stderr(io.StringIO()), mock.patch("sys.stdout", new_callable=io.StringIO):
+                        self.assertEqual(2, RUNNER.main(args))
+                        resolve.assert_not_called()
+                        prepare.assert_not_called()
+                        write.assert_not_called()
+                        self.assertEqual(0, sys.stdin.tell())
+            self.assertEqual(before, {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()})
+
     def test_cli_inspect_returns_exact_markdown_without_execution_input(self):
         with tempfile.TemporaryDirectory() as directory:
             project, shared = self.project(directory)

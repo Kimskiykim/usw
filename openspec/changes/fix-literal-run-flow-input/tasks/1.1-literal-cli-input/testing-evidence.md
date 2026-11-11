@@ -1,0 +1,34 @@
+# Testing evidence: 1.1
+
+Writer authority: Testing only. Все записи относятся к `s08-c2` и product source `usw-source-v1:81d58d6d08752a5d9e63ce0e1a4c89dedb51e8796f83bf135a1c67c0acf7d68b`.
+
+| Evidence ID | Contract revision | Source identity | Check | Result | Finding | Timestamp |
+|---|---|---|---|---|---|---|
+| test-s08-identity | `s08-c2` | `usw-source-v1:81d58d6d08752a5d9e63ce0e1a4c89dedb51e8796f83bf135a1c67c0acf7d68b` | Независимый manifest из Git-visible tree, raw hashes и установленный пакет | PASS: 545 entries, manifest побайтно совпал с Development; четыре файла skill/source совпали | none | 2026-11-10T22:30:51Z |
+| test-s08-installed-flow | `s08-c2` | `usw-source-v1:81d58d6d08752a5d9e63ce0e1a4c89dedb51e8796f83bf135a1c67c0acf7d68b` | Установленный `usw-run-flow`, `find-literal`, literal `--experimental-structured`, read-only | PASS: exact input, shared Markdown исполнен, найдено 2 строки; хеши трёх файлов fixture совпали | none | 2026-11-10T22:30:16Z |
+| test-s08-blackbox | `s08-c2` | `usw-source-v1:81d58d6d08752a5d9e63ce0e1a4c89dedb51e8796f83bf135a1c67c0acf7d68b` | 39 вызовов установленного CLI: literal inputs, origin positions, abbreviation, migration, safety и tree snapshots | FAIL: 38/39; literal `--` после разделителя возвращает `missing_input`; три расположения подтверждены отдельно | S08-T1 | 2026-11-10T22:30:33Z |
+| test-s08-targeted | `s08-c2` | `usw-source-v1:81d58d6d08752a5d9e63ce0e1a4c89dedb51e8796f83bf135a1c67c0acf7d68b` | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p test_flow_orchestrator.py -v` | PASS: 61 tests, `OK`; тест для literal `--` использует другую позицию selector и не обнаруживает S08-T1 | S08-T1 | 2026-11-10T22:30:42Z |
+
+## S08-T1 — literal `--` теряется при обычном порядке argv
+
+Контракт V1 и DoD 1 требуют после первого разделителя вернуть единственный аргумент input точно, включая `--`. Установленный скрипт при `resolve --origin shared <project> <shared-root> sample -- --` возвращает exit 2 и JSON `missing_input`, не исходный input. То же наблюдается без origin и при origin до subcommand; при `--origin shared` между name и разделителем успех. Фактический argv: `python3 -B /Users/leonidkim/.agents/skills/usw-run-flow/scripts/run_flow.py resolve --origin shared /Users/leonidkim/.codex/worktrees/fix-literal-run-flow-input/usw/.usw/state/s08-fresh-testing/fixture /Users/leonidkim/.codex/worktrees/fix-literal-run-flow-input/usw/.usw/state/s08-fresh-testing/fixture/usw/flows sample -- --`. stderr: `{"detail": "Markdown flow input must be non-empty", "error": "missing_input"}`, stdout пуст, exit 2. Этот случай входит в исходный scope и блокирует acceptance. Raw аргументы и полные результаты: [matrix](../../../../../.usw/state/s08-fresh-testing/matrix-results.json) и [сравнение позиций](../../../../../.usw/state/s08-fresh-testing/separator-positions.json).
+
+## Доказательства и ограничения
+
+- Установленный `SKILL.md`, `agents/openai.yaml`, `references/execution-model.md`, `scripts/run_flow.py` сверены побайтно с кандидатным source до реального вызова; [hashes](../../../../../.usw/state/s08-fresh-testing/package-hashes.json). Для installed acceptance вызывался только установленный script. Переданный install result `./install.sh codex --force`, exit 0, 83/83 — отдельный факт контролёра, не собственная установка Testing.
+- [Actual resolve](../../../../../.usw/state/s08-fresh-testing/actual-resolve.json), [чтение и ответ](../../../../../.usw/state/s08-fresh-testing/actual-flow-read-answer.json), [до](../../../../../.usw/state/s08-fresh-testing/before.json), [после](../../../../../.usw/state/s08-fresh-testing/after.json). Root `usw-ephemeral:171b602a-0bf5-4fe3-a286-82a6e4e9bc6e`, `handoff: false`; flow identity `usw-markdown:shared:d7a969370d7f2463f0bcbd774b98a7f038d456bfd02a817fccba31eaef94c6f5`.
+- Реальный ответ: строка 3 «Пример: --experimental-structured здесь является буквальной цитатой.»; строка 5 «Ещё одна цитата --experimental-structured в примечании.» Перед успешным чтением была синтаксическая ошибка в собственном вспомогательном Python, без выполненного чтения или записи; повтор завершён и результат сохранён.
+- [Manifest и identities](../../../../../.usw/state/s08-fresh-testing/identity.json), [targeted log](../../../../../.usw/state/s08-fresh-testing/targeted.log). Full suite не повторялся; Development сообщил 316 OK. CLI/API inference, provider probes, install, commit, изменение product или index не выполнялись. Проверки fixture подтверждают неизменность дерева; отсутствие отдельных вызовов resolver непосредственно не инструментировалось. Неполный охват не превращает проход остальных сценариев в acceptance.
+
+## Независимый Testing установленного convergence-кандидата
+
+Предыдущее утверждение о source относится к историческим записям выше; они сохранены без изменений. Новые записи относятся к текущему source и не являются Delivery или critic acceptance.
+
+| Evidence ID | Contract revision | Source identity | Check | Result | Finding | Timestamp |
+|---|---|---|---|---|---|---|
+| test-s08-convergence-identity | `s08-c2` | `usw-source-v1:3a8783bc62627c9c2d121a9e7cfcd6b745141ae11b7adb9d9e0d0d0caedadfe2` | Независимый полный canonical manifest до/после, raw contract prefix и installed bytes | PASS: 558 entries, manifests побайтно совпали с Development; значимые установленные skill, script, reference совпали до исполнения | none | 2026-11-10T22:40:43Z |
+| test-s08-convergence-blackbox | `s08-c2` | `usw-source-v1:3a8783bc62627c9c2d121a9e7cfcd6b745141ae11b7adb9d9e0d0d0caedadfe2` | 139 отдельных вызовов установленного CLI; 39 instrumented negative calls | PASS: 139/139, fixture неизменна; 39/39 без вызова loader/write и чтения stdin; S08-T1 на этом source не воспроизведён | none | 2026-11-10T22:40:43Z |
+| test-s08-convergence-local | `s08-c2` | `usw-source-v1:3a8783bc62627c9c2d121a9e7cfcd6b745141ae11b7adb9d9e0d0d0caedadfe2` | CLI и layout suites, strict validate, diff/LF/links, delta/main, v1; полный suite Development | PASS: 62 CLI, 34 layout; strict и diff OK, 7 Markdown artifacts без CR/trailing/missing links, оба requirements совпали; сохранённый Dev suite 325 OK на побайтно совпавшем manifest | none | 2026-11-10T22:40:43Z |
+| test-s08-convergence-installed-flow | `s08-c2` | `usw-source-v1:3a8783bc62627c9c2d121a9e7cfcd6b745141ae11b7adb9d9e0d0d0caedadfe2` | Fresh installed `usw-run-flow`, shared `find-literal`, literal `--`, `handoff: false`, read-only | PASS: exact input и Markdown, реальное чтение; 2 совпадения в строках 3 и 5, fixture до/после совпала | none | 2026-11-10T22:40:43Z |
+
+Подробности и границы: [независимый receipt](../../../../../usw/reviews/change/fix-literal-run-flow-input/s08-convergence-independent-testing-20261110.md), [raw proof](../../../../../.usw/state/s08-convergence-testing/). Исторический S08-T1 остаётся в предыдущей записи и receipt.

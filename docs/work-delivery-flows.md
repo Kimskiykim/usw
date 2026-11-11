@@ -2,7 +2,7 @@
 
 Два общих flow находятся в `usw/flows/`. Это исполняемые моделью Markdown-пакеты,
 а не программа управления агентами. Источник требований текущего изменения —
-`openspec/changes/add-human-and-autonomous-work-flows/specs/work-delivery-flows/spec.md`.
+`openspec/specs/work-delivery-flows/spec.md`.
 
 ## Обычная задача с человеком
 

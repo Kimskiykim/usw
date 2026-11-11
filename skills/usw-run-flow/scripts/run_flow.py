@@ -1105,14 +1105,15 @@ def _migration_error() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    options = arguments[:arguments.index("--")] if "--" in arguments else arguments
     if (
-        "--experimental-structured" in arguments
-        or (arguments and arguments[0] in RETIRED_COMMANDS)
+        "--experimental-structured" in options
+        or (options and options[0] in RETIRED_COMMANDS)
     ):
         return _migration_error()
     if sum(
         argument == "--origin" or argument.startswith("--origin=")
-        for argument in arguments
+        for argument in options
     ) > 1:
         _print_json(
             {
@@ -1123,11 +1124,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    parser = argparse.ArgumentParser(description="Load a text-first USW flow")
+    parser = argparse.ArgumentParser(description="Load a text-first USW flow", allow_abbrev=False)
     parser.add_argument("--origin", choices=sorted(ORIGINS))
     commands = parser.add_subparsers(dest="command", required=True)
 
-    resolve = commands.add_parser("resolve")
+    resolve = commands.add_parser("resolve", allow_abbrev=False)
     resolve.add_argument("project_root", type=Path)
     resolve.add_argument("shared_root", type=Path)
     resolve.add_argument("name")
@@ -1136,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    inspect = commands.add_parser("inspect")
+    inspect = commands.add_parser("inspect", allow_abbrev=False)
     inspect.add_argument("project_root", type=Path)
     inspect.add_argument("shared_root", type=Path)
     inspect.add_argument("name")
@@ -1144,14 +1145,14 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    prepare_write = commands.add_parser("prepare-write")
+    prepare_write = commands.add_parser("prepare-write", allow_abbrev=False)
     prepare_write.add_argument("project_root", type=Path)
     prepare_write.add_argument("name")
     prepare_write.add_argument(
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    write = commands.add_parser("write")
+    write = commands.add_parser("write", allow_abbrev=False)
     write.add_argument("project_root", type=Path)
     write.add_argument("name")
     write.add_argument("expected_token")
@@ -1159,6 +1160,9 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
     args = parser.parse_args(arguments)
+    # argparse can consume a literal "--" as a second separator.
+    if args.command == "resolve" and args.input == [] and arguments[len(options):] == ["--", "--"]:
+        args.input = arguments[-1]
 
     try:
         if args.command == "prepare-write":
