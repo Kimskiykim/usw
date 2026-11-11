@@ -17,6 +17,24 @@ RUNNER_SPEC.loader.exec_module(RUNNER)
 
 
 class TextFlowContractTests(unittest.TestCase):
+    def test_review_walkthrough_continuation_keeps_resolved_origin(self):
+        content = (ROOT / "usw/flows/review-walkthrough/FLOW.md").read_text(
+            encoding="utf-8"
+        )
+        handoff = content.split("4. Передача реализации:", 1)[1].split(
+            "5. Итог", 1
+        )[0]
+        self.assertRegex(
+            handoff, r"flow_origin: local[^\n]*\$usw-run-flow --local "
+            r"review-walkthrough \"<ревью>; <slug>\""
+        )
+        self.assertRegex(
+            handoff, r"flow_origin: shared[^\n]*\$usw-run-flow --shared "
+            r"review-walkthrough \"<ревью>; <slug>\""
+        )
+        self.assertEqual(1, handoff.count("$usw-run-flow --shared"))
+        self.assertIn("decision_required", handoff)
+
     def test_nested_results_stay_root_bound_and_preserve_status(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
