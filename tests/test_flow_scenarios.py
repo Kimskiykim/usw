@@ -209,6 +209,16 @@ class TextFlowContractTests(unittest.TestCase):
         for fragment in required:
             self.assertIn(fragment, content)
 
+    def test_opsx_infeasible_closes_common_barrier(self):
+        content = (ROOT / "usw/flows/opsx-intent2spec.md").read_text(encoding="utf-8")
+        review, barrier = content.split("#### 7.2. ", 1)[1].split(
+            "#### Общий барьер перед шагом 8", 1
+        )
+        barrier = barrier.split("### 8. ", 1)[0]
+        for name, section in (("7.2", review), ("barrier", barrier)):
+            with self.subTest(section=name):
+                self.assertTrue("`gate-7.2: infeasible" in section)
+
     def test_opsx_intent2spec_uses_complete_schema_contract(self):
         content = (ROOT / "usw/flows/opsx-intent2spec.md").read_text(encoding="utf-8")
         for token in (
