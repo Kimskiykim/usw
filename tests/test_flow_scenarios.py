@@ -32,8 +32,22 @@ class TextFlowContractTests(unittest.TestCase):
             self.assertIn(marker, flow)
         for number in range(1, 8):
             self.assertIn(f"\n{number}. ", flow)
+        main_step, review_steps = flow.split("\n1. ", 1)[1].split("\n2. ", 1)
+        main_step = " ".join(main_step.lower().split())
+        reviewers_step = review_steps.split("\n3. ", 1)[0]
+        for marker in ("до чтения содержимого", "конкретным разрешённым путям",
+                       "имена и пути", "без чтения содержимого"):
+            self.assertIn(marker, main_step)
+        self.assertIn("Передать обоим одинаковые scope, input", reviewers_step)
+        self.assertIn("правило чтения из шага 1 целиком", reviewers_step)
         self.assertEqual(1, spec.count("### Requirement:"))
-        self.assertEqual(4, spec.count("#### Scenario:"))
+        self.assertEqual(5, spec.count("#### Scenario:"))
+        negative = spec.partition(
+            "#### Scenario: Поиск не выводит несвязанный файл без совпадений"
+        )[2]
+        for marker in ("нет совпадения", "вывел только имена связанных файлов",
+                       "нарушил границу чтения", "до запуска поиска"):
+            self.assertIn(marker, negative)
 
     def test_review_walkthrough_continuation_keeps_resolved_origin(self):
         content = (ROOT / "usw/flows/review-walkthrough/FLOW.md").read_text(
