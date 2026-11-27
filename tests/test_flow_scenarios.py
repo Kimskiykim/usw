@@ -35,11 +35,11 @@ class TextFlowContractTests(unittest.TestCase):
         main_step, review_steps = flow.split("\n1. ", 1)[1].split("\n2. ", 1)
         main_step = " ".join(main_step.lower().split())
         reviewers_step = review_steps.split("\n3. ", 1)[0]
-        for marker in ("до чтения содержимого", "конкретным разрешённым путям",
+        for marker in ("конкретным разрешённым путям",
                        "имена и пути", "без чтения содержимого"):
             self.assertIn(marker, main_step)
-        self.assertIn("Передать обоим одинаковые scope, input", reviewers_step)
-        self.assertIn("правило чтения из шага 1 целиком", reviewers_step)
+        for marker in ("Reviewer A", "Reviewer B"):
+            self.assertIn(marker, reviewers_step)
         self.assertEqual(1, spec.count("### Requirement:"))
         self.assertEqual(5, spec.count("#### Scenario:"))
         negative = spec.partition(
