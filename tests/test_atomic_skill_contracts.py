@@ -67,6 +67,22 @@ class AtomicSkillContractTests(unittest.TestCase):
             )
             self.assertIn("<project>/<flows.root>", content, skill_name)
 
+    def test_run_flow_resolve_template_delimits_literal_input(self):
+        skill = (ROOT / "skills/usw-run-flow/SKILL.md").read_text(encoding="utf-8")
+        resolution = skill.split("\n## Разрешение\n", 1)[1].split("\n## ", 1)[0]
+        commands = [
+            line.split("`")[1]
+            for line in resolution.splitlines()
+            if ". Вызвать `scripts/run_flow.py resolve " in line
+        ]
+        self.assertEqual(
+            [
+                "scripts/run_flow.py resolve [--origin <origin>] "
+                "<project> <shared-root> <name> -- <input>"
+            ],
+            commands,
+        )
+
     def test_atomic_skills_declare_input_write_output_and_return_boundaries(self):
         skills = (
             "usw-initialize-project", "usw-manage-handoff",
