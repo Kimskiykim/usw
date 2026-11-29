@@ -36,7 +36,7 @@ rules:
     - Соблюдай PR Size Rule; задачи с Definition of Done и proof of
       completion.
     - Каждое изменение нормативного текста включает задачу на обновление
-      stable-token тестов и, при правке SKILL.md, прогон behavior evals
-      (06-testing-and-quality.md).
+      stable-token тестов. При правке SKILL.md следуй правилу выбора проверок
+      в [Testing & Quality](context/06-testing-and-quality.md).
     - Не делай refactor вне задачи; анти-паттерны из 07-anti-patterns.md
       запрещены.
