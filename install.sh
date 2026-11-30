@@ -91,6 +91,24 @@ check_agent_targets() {
   done
 }
 
+check_target_pair() {
+  for left_component in $3; do
+    for right_component in $4; do
+      if [ "$1/$left_component" = "$2/$right_component" ]; then
+        printf '%s\n' "USW target overlaps at $1/$left_component for $5 and $6; refusing to install." >&2
+        exit 1
+      fi
+    done
+  done
+}
+
+check_agent_pair() {
+  check_target_pair "$1" "$3" "$SKILL_NAMES" "$SKILL_NAMES" "$5" "$6"
+  check_target_pair "$1" "$4" "$SKILL_NAMES" "$COMMAND_NAMES" "$5" "$6"
+  check_target_pair "$2" "$3" "$COMMAND_NAMES" "$SKILL_NAMES" "$5" "$6"
+  check_target_pair "$2" "$4" "$COMMAND_NAMES" "$COMMAND_NAMES" "$5" "$6"
+}
+
 install_component() {
   base_dir="$1"
   component="$2"
@@ -155,6 +173,12 @@ install_agent() {
 
 case "$MODE" in all|qwen|codex|claude) ;; *) usage ;; esac
 check_sources
+
+if [ "$MODE" = all ] && [ "$FORCE" -eq 0 ]; then
+  check_agent_pair "$QWEN_SKILLS_DIR" "$QWEN_COMMANDS_DIR" "$CODEX_SKILLS_DIR" "$CODEX_COMMANDS_DIR" qwen codex
+  check_agent_pair "$QWEN_SKILLS_DIR" "$QWEN_COMMANDS_DIR" "$CLAUDE_SKILLS_DIR" "$CLAUDE_COMMANDS_DIR" qwen claude
+  check_agent_pair "$CODEX_SKILLS_DIR" "$CODEX_COMMANDS_DIR" "$CLAUDE_SKILLS_DIR" "$CLAUDE_COMMANDS_DIR" codex claude
+fi
 
 case "$MODE" in
   all)

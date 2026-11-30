@@ -1,3 +1,7 @@
+import base64
+from collections import Counter
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -69,6 +73,142 @@ class InstallTests(unittest.TestCase):
                 return ("directory", None)
             return ("file", p.read_bytes())
         return {p.relative_to(path).as_posix(): entry(p) for p in (path, *path.rglob("*"))}
+
+    def record_c01(self, name, home, args, overrides, before, result):
+        evidence_dir = os.environ.get("USW_C01_EVIDENCE_DIR")
+        if not evidence_dir:
+            return
+        def manifest(tree):
+            return {path: [kind, base64.b64encode(value).decode("ascii")
+                           if isinstance(value, bytes) else value]
+                    for path, (kind, value) in sorted(tree.items())}
+        data = {
+            "command": [str(home.parent / "source/install.sh"), *args],
+            "cwd": str(ROOT),
+            "installer_sha256": hashlib.sha256((home.parent / "source/install.sh").read_bytes()).hexdigest(),
+            "sandbox_home": str(home),
+            "environment": {"HOME": str(home), **overrides},
+            "before": manifest(before), "after": manifest(self.tree(home)),
+            "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
+        }
+        (Path(evidence_dir) / (name + ".json")).write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def test_c01_overlap_rejected_before_any_mutation(self):
+        for case in ("qwen-claude", "qwen-codex"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                source = self.fixture(base)
+                home = base / "home"
+                home.mkdir()
+                (home / "sentinel").write_bytes(b"preserve bytes")
+                (home / "link").symlink_to("sentinel")
+                if case == "qwen-claude":
+                    shared = home / "shared"
+                    overrides = {"QWEN_HOME": str(shared), "CLAUDE_HOME": str(shared),
+                                 "CODEX_HOME": str(home / "codex")}
+                    agents = ("qwen", "claude")
+                else:
+                    shared = home / ".agents"
+                    overrides = {"QWEN_HOME": str(shared), "CODEX_HOME": str(home / "codex"),
+                                 "CLAUDE_HOME": str(home / "claude")}
+                    agents = ("qwen", "codex")
+                before = self.tree(home)
+                result = self.run_install(home, "all", install=source / "install.sh", env_extra=overrides)
+                self.record_c01(case, home, ["all"], overrides, before, result)
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertEqual(before, self.tree(home))
+                self.assertNotIn("Installed USW ", result.stdout)
+                self.assertIn(str(shared / "skills" / self.SKILL_NAMES[0]), result.stderr)
+                for agent in agents:
+                    self.assertIn(agent, result.stderr.lower())
+                legacy = shared / "skills/usw-init"
+                legacy.mkdir(parents=True)
+                (legacy / "old").write_bytes(b"legacy")
+                before = self.tree(home)
+                result = self.run_install(home, "all", install=source / "install.sh", env_extra=overrides)
+                self.record_c01(case + "-legacy", home, ["all"], overrides, before, result)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual(before, self.tree(home))
+                self.assertNotIn("Installed USW ", result.stdout)
+                self.assertIn(str(shared / "skills" / self.SKILL_NAMES[0]), result.stderr)
+                for agent in agents:
+                    self.assertIn(agent, result.stderr.lower())
+
+    def test_c01_overlap_diagnostic_preserves_literal_backslashes(self):
+        shells = ("default", "dash") if Path("/bin/dash").is_file() else ("default",)
+        for shell in shells:
+            for escape in ("\\c", "\\t"):
+                with self.subTest(shell=shell, escape=escape), tempfile.TemporaryDirectory() as directory:
+                    base = Path(directory)
+                    source = self.fixture(base)
+                    script = source / "install.sh"
+                    if shell == "dash":
+                        content = script.read_bytes()
+                        self.assertTrue(content.startswith(b"#!/bin/sh\n"))
+                        script.write_bytes(b"#!/bin/dash\n" + content[len(b"#!/bin/sh\n"):])
+                    home = base / "home"
+                    home.mkdir()
+                    (home / "sentinel").write_bytes(b"unchanged")
+                    (home / "link").symlink_to("sentinel")
+                    shared = home / ("qwen" + escape + "root")
+                    overrides = {"QWEN_HOME": str(shared), "CLAUDE_HOME": str(shared),
+                                 "CODEX_HOME": str(home / "codex")}
+                    before = self.tree(home)
+                    result = self.run_install(home, "all", install=script, env_extra=overrides)
+                    self.record_c01("p2-" + shell + "-" + escape[-1], home, ["all"], overrides, before, result)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertEqual(before, self.tree(home))
+                    self.assertNotIn("Installed USW ", result.stdout)
+                    target = shared / "skills" / self.SKILL_NAMES[0]
+                    self.assertEqual(f"USW target overlaps at {target} for qwen and claude; refusing to install.\n",
+                                     result.stderr)
+
+    def test_c01_selected_agents_and_force_preserve_activation_order(self):
+        for case in ("distinct-all", "unselected-claude", "forced-overlap"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                source = self.fixture(base)
+                home = base / "home"
+                home.mkdir()
+                (home / "sentinel").write_bytes(b"preserve")
+                qwen = home / "qwen"
+                codex = home / "codex"
+                claude = qwen if case != "distinct-all" else home / "claude"
+                overrides = {"QWEN_HOME": str(qwen), "CODEX_HOME": str(codex),
+                             "CLAUDE_HOME": str(claude)}
+                args = ["qwen"] if case == "unselected-claude" else ["all"]
+                if case == "forced-overlap":
+                    args.append("--force")
+                agents = [(qwen / "skills", qwen / "commands")]
+                if case != "unselected-claude":
+                    agents.extend(((home / ".agents/skills", codex / "prompts"),
+                                   (claude / "skills", claude / "commands")))
+                expected = []
+                for skill_dir, command_dir in agents:
+                    expected.extend((skill_dir / name, source / "skills" / name)
+                                    for name in self.SKILL_NAMES)
+                    expected.extend((command_dir / name, source / "commands" / name)
+                                    for name in self.COMMAND_NAMES)
+                before = self.tree(home)
+                result = self.run_install(home, *args, install=source / "install.sh", env_extra=overrides)
+                self.record_c01(case, home, args, overrides, before, result)
+                self.assertEqual(0, result.returncode, result.stderr)
+                activated = [line.split(" at ", 1)[1] for line in result.stdout.splitlines()
+                             if line.startswith("Installed USW ")]
+                self.assertEqual([str(target) for target, _ in expected], activated)
+                self.assertEqual({"distinct-all": (48, 48), "unselected-claude": (16, 16),
+                                  "forced-overlap": (48, 32)}[case],
+                                 (len(activated), len(set(activated))))
+                if case == "forced-overlap":
+                    self.assertEqual(16, sum(count - 1 for count in Counter(activated).values()))
+                for target, origin in expected:
+                    self.assertEqual(self.tree(origin), self.tree(target), str(target))
+                self.assertEqual(b"preserve", (home / "sentinel").read_bytes())
+                for path in home.rglob("*"):
+                    self.assertNotEqual("__pycache__", path.name)
+                    self.assertNotIn(path.suffix, {".pyc", ".pyo"})
 
     def test_partial_skill_copy_preserves_previous_tree(self):
         with tempfile.TemporaryDirectory() as directory:

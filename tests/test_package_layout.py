@@ -14,6 +14,22 @@ class PackageLayoutTests(unittest.TestCase):
         for token in ("`--`", "`--origin`", "`--experimental-structured`"):
             self.assertIn(token, requirement)
 
+    def test_install_preflight_spec_preserves_overlap_and_force_contract(self):
+        primary = ROOT / "openspec/specs/component-installation/spec.md"
+        delta = ROOT / "openspec/changes/reject-overlapping-install-targets/specs/component-installation/spec.md"
+        spec = (delta if delta.is_file() else primary).read_text(encoding="utf-8")
+        section = spec.split("### Requirement: Preflight предшествует изменению установки", 1)[1].split("\n### Requirement:", 1)[0]
+        normalized = " ".join(section.split())
+        for token in ("`install.sh`", "`SKILL.md`", "`--force`", "target", "legacy",
+                      "выбранных агентов", "без канонизации", "повторные активации",
+                      "`QWEN_HOME`", "`CLAUDE_HOME`", "`${HOME}/.agents`"):
+            self.assertIn(token, normalized)
+        for scenario in ("Общий пустой каталог Qwen и Claude без force",
+                         "Обычная установка в разные назначения", "Общий каталог с force",
+                         "Совпадает назначение невыбранного агента",
+                         "Совпадает только набор skills Qwen и Codex"):
+            self.assertIn("#### Scenario: " + scenario, section)
+
     def test_input_preflight_example_contains_both_stop_statuses(self):
         recipe = (ROOT / "skills/usw-create-flow/references/recipes/input-preflight.md").read_text(encoding="utf-8")
         example = recipe.split("```markdown\n", 1)[1].split("\n```", 1)[0]
