@@ -18,7 +18,7 @@
 
 ## References
 
-[Постановка](../../proposal.md), [конечная таблица](../../design.md), [delta guided-flow-authoring](../../specs/guided-flow-authoring/spec.md), [AUD-F09](../../../../../usw/backlog/AUD-F09.md).
+[Постановка](../../proposal.md), [конечная таблица](../../design.md), [delta guided-flow-authoring](../../specs/guided-flow-authoring/spec.md), [AUD-F09](../../../../../../usw/backlog/AUD-F09.md).
 
 ## Dependencies
 
