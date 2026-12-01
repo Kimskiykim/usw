@@ -307,6 +307,16 @@ class PackageLayoutTests(unittest.TestCase):
 
         self.assertIn("references/recipes.md", skill)
 
+    def test_subagent_review_gate_has_contract_tokens(self):
+        recipe = (
+            ROOT / "skills/usw-create-flow/references/recipes/subagent-review.md"
+        ).read_text(encoding="utf-8")
+        example = recipe.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+        gate = example.split("GATE ", 1)[1]
+        for token in ("`approve`", "`reject`", "`decision_required`"):
+            with self.subTest(token=token):
+                self.assertIn(token, gate)
+
     def test_external_event_wait_distinguishes_handoff_and_manual_reentry(self):
         recipe = (
             ROOT / "skills/usw-create-flow/references/recipes/external-event-wait.md"

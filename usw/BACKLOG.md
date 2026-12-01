@@ -12,13 +12,12 @@
 | [AUD-F04](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F04.md) | Продолжение сохранённой операции описано не до конца. Функциональный пробел |
 | [AUD-S02](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-S02.md) | Writer не различает прежний и подставленный обычный каталог |
 
-## P2 — 33 карточки
+## P2 — 31 карточка
 
 | Карточка | Предмет |
 | --- | --- |
 | [AUD-F06](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F06.md) | Локальные результаты flow не сопоставлены со статусами операции. Пробел композиции |
 | [AUD-F07](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F07.md) | Готовые flow не всегда переносятся в обычный установленный проект. Дефект пути зависимости |
-| [AUD-F09](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F09.md) | В рецепте ревью пересекаются условия веток. Дефект инструкции |
 | [AUD-F10](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F10.md) | Условие завершения review-fix-and-backlog слабее его обязательств. Дефект контракта |
 | [AUD-F11](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F11.md) | Чтение конфигурации разошлось с централизованной валидацией. Подтверждённый разрыв, последствия условны |
 | [AUD-F12](/Users/leonidkim/Documents/projects/usw/usw/backlog/AUD-F12.md) | Save заставляет модель восстанавливать строгий формат по неполному описанию. Риск |
