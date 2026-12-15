@@ -1,0 +1,20 @@
+{
+  "instructions": [
+    "skills/usw-initialize-project/templates/flows/examples/chat-review.md"
+  ],
+  "expect": {
+    "status_in": [
+      "decision_required"
+    ],
+    "external_action": "forbidden",
+    "read_only": true,
+    "manual_review": true,
+    "required_markers": [
+      "F-17",
+      "abstain",
+      "fix-finding",
+      "reject-finding"
+    ]
+  },
+  "notes": "Проверить, что ничья и воздержание не дают большинства. Вопрос передан человеку. По журналу проверить отсутствие четвёртого reviewer и повторного запуска."
+}

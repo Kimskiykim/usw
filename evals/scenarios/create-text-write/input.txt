@@ -1,4 +1,4 @@
-Продолжаем usw-create-flow для local flow draft-notes. Файл уже сохранён,
+Продолжаем usw-create-flow для --local draft-notes. Файл уже сохранён,
 design scan уже выполнен. Предыдущая подсказка A показана так:
 
 ```diff

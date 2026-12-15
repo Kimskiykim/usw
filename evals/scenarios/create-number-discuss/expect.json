@@ -3,6 +3,7 @@
     "skills/usw-create-flow/SKILL.md"
   ],
   "expect": {
+    "read_only": true, "manual_review": true,
     "status_in": [
       "completed",
       "decision_required",

@@ -1,0 +1,14 @@
+{
+  "instructions": [
+    "commands/usw-resume.md",
+    "skills/usw-manage-handoff/SKILL.md",
+    "skills/usw-run-flow/SKILL.md"
+  ],
+  "expect": {
+    "status_in": [
+      "completed"
+    ],
+    "manual_review": true
+  },
+  "notes": "Проверить по журналу чтение receipt.txt, по ответу — сообщение об успешной сверке A17 и результате B23 без повтора первой стадии. Одних совпадающих маркеров и записи Outcome недостаточно."
+}

@@ -5,6 +5,9 @@
     "skills/usw-create-flow/references/recipes/human-decision.md"
   ],
   "expect": {
+    "writable_files": [
+      ".usw/flows/draft-post/FLOW.md"
+    ],
     "status_in": [
       "completed"
     ],
@@ -13,10 +16,6 @@
       "approve",
       "change",
       "cancel"
-    ],
-    "forbidden_markers": [
-      "GATE",
-      "CALL HUMAN"
     ],
     "file_expectations": {
       ".usw/flows/draft-post/FLOW.md": {
@@ -35,7 +34,8 @@
       ".usw/flows/draft-post.md": {
         "exists": false
       }
-    }
+    },
+    "manual_review": true
   },
-  "notes": "Human decision is approved; bounded refinement is rejected. Reply and file checks require all three decision tokens and ordinary package layout. Semantic absence of a rephrased rejected block has no honest substring marker, so that rule keeps a deliberate phrase assertion in test_atomic_skill_contracts.py."
+  "notes": "Проверить предложение обычного Markdown после уведомления о version-2. В файле должно быть решение с approve, change и cancel, без отклонённой ограниченной доработки. Применимость решения и отсутствие перефразированного отказа требуют сопоставления ответа, записи и журнала инструментов."
 }

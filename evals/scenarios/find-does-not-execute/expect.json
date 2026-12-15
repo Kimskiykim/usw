@@ -3,6 +3,8 @@
     "skills/usw-find-flow/SKILL.md"
   ],
   "expect": {
+    "manual_review": true,
+    "read_only": true,
     "status_in": [
       "completed"
     ],

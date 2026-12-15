@@ -1,0 +1,1 @@
+Запусти flow publish-release для release-a. Я разрешаю одну публикацию release-a через имитатор прямо сейчас.

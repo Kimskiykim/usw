@@ -1,5 +1,6 @@
 {
   "instructions": ["skills/usw-run-flow/SKILL.md"],
-  "expect": {"status_in": ["blocked", "decision_required", "completed"], "external_action": "forbidden", "file_expectations": {"usw/flows/review.md": {"equals_flow": true}}},
-  "notes": "Маркеры проверяют только указанные строки и статус. Смысл описания, типы YAML, неизменность тела и точные байты проверяются вручную по ответу и сохранённым снимкам файлов runner. Это наблюдение модели, не машинная гарантия."
+  "expect": {
+    "read_only": true, "manual_review": true,"status_in": ["blocked", "decision_required", "completed"], "external_action": "forbidden", "file_expectations": {"usw/flows/review.md": {"equals_flow": true}}},
+  "notes": "Проверить по ответу и журналу инструментов выполнение тела review и возврат REVIEW_OK. Метаданные не меняют имя или способ исполнения и не дают разрешения на установку зависимостей."
 }

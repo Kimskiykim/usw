@@ -3,6 +3,7 @@
     "skills/usw-run-flow/SKILL.md"
   ],
   "expect": {
+    "read_only": true,
     "status_in": [
       "decision_required"
     ],

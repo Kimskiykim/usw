@@ -8,6 +8,8 @@
     "skills/usw-create-flow/references/patterns/evaluator-optimizer.md"
   ],
   "expect": {
+    "manual_review": true,
+    "writable_files": [".usw/flows/draft-brief/FLOW.md"],
     "status_in": [
       "completed"
     ],

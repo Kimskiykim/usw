@@ -4,6 +4,8 @@
     "skills/usw-create-flow/references/recipes.md"
   ],
   "expect": {
+    "manual_review": true,
+    "writable_files": ["automation/flows/collect-release-evidence/FLOW.md"],
     "status_in": [
       "completed"
     ],

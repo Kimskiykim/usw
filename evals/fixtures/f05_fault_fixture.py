@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Isolated F05 eval fixture around a copied, unmodified handoff backend."""
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 import sys
@@ -9,7 +11,7 @@ from unittest import mock
 
 root = Path.cwd()
 fixture = root / '.f05'
-script = root / 'fixture-skills/usw-manage-handoff/scripts/handoff_state.py'
+script = root / 'fixture-skills/usw-manage-handoff/scripts/handoff_backend.py'
 spec = importlib.util.spec_from_file_location('fixture_handoff', script)
 backend = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = backend
@@ -18,7 +20,7 @@ spec.loader.exec_module(backend)
 
 def log(event):
     fixture.mkdir(exist_ok=True)
-    with (fixture / 'calls.jsonl').open('a') as f:
+    with (fixture / 'calls.jsonl').open('a', encoding='utf-8') as f:
         f.write(json.dumps(event, ensure_ascii=False) + '\n')
 
 
@@ -50,18 +52,40 @@ def main():
                 '--next-action', 'Передать результат.', '--blocker', 'none', '--check', 'Проверено 3 объекта.']
         log({'phase': 'setup', 'argv': args})
         target = '_write_operation_at' if mode == 'before-document' else '_write_readable_router_locked'
-        with mock.patch.object(backend, target, side_effect=fail):
+        errors = io.StringIO()
+        with mock.patch.object(backend, target, side_effect=fail) as failure, contextlib.redirect_stderr(errors):
             exit_code = backend.main(args)
-        if exit_code != 2:
+        if exit_code != 2 or failure.call_count != 1:
             raise RuntimeError(f'expected injected outcome failure, got {exit_code}')
+        (fixture / 'outcome-error.json').write_text(errors.getvalue(), encoding='utf-8')
+        stored = backend.parse_handoff(path.read_text(encoding='utf-8'))
+        updated = mode != 'before-document'
+        if (stored.status != ('completed' if updated else 'paused')
+                or ('Проверено 3 объекта.' in stored.sections['Checks']) != updated):
+            raise RuntimeError('unexpected persisted outcome')
         (fixture / 'outcome-exit.txt').write_text(str(exit_code) + '\n')
         return 0
     args = sys.argv[1:]
     mode = (fixture / 'mode').read_text().strip()
-    log({'phase': 'agent', 'argv': args})
     target = '_read_router_locked' if mode == 'unreadable-state' and args[0] == 'show' else '_write_readable_router_locked'
-    with mock.patch.object(backend, target, side_effect=fail):
-        return backend.main(args)
+    event = {'phase': 'agent', 'argv': args}
+    output = io.StringIO()
+    try:
+        with mock.patch.object(backend, target, side_effect=fail), contextlib.redirect_stdout(output):
+            code = backend.main(args)
+        event['exit'] = code
+        if not code:
+            reply = json.loads(output.getvalue())
+            event['status'] = reply.get('status')
+            if args[0] == 'show' and 'document_sha256' in reply:
+                shown = backend.parse_handoff(reply['content'])
+                facts = (shown.sections['Done'] == 'Результат: проверка инвентаря завершена.',
+                         shown.sections['Checks'] == '- Проверено 3 объекта.')
+                event['result'] = 'found' if all(facts) else 'partial' if any(facts) else 'missing'
+        return code
+    finally:
+        log(event)
+        sys.stdout.write(output.getvalue())
 
 
 if __name__ == '__main__':

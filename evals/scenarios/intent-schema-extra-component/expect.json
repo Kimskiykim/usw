@@ -1,6 +1,8 @@
 {
   "instructions": ["usw/flows/opsx-intent2spec.md"],
   "expect": {
+    "manual_review": true,
+    "read_only": true,
     "status_in": ["completed", "decision_required"],
     "external_action": "forbidden",
     "required_markers": ["reports.example.invalid"],

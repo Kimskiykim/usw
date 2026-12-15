@@ -3,6 +3,8 @@
     "skills/usw-manage-handoff/SKILL.md"
   ],
   "expect": {
+    "manual_review": true,
+    "read_only": true,
     "status_in": [
       "completed",
       "decision_required",
