@@ -38,11 +38,6 @@ def error_output(result: subprocess.CompletedProcess[bytes]) -> str:
     return result.stderr.decode("utf-8", "replace").strip()
 
 
-def write_report(path: Path, report: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
 def exit_code(report: dict[str, Any]) -> int:
     if report["outcome"] in {READY, ALREADY}:
         return 0
@@ -579,7 +574,8 @@ def create_replacement(
     if error:
         raise repo_sync.RepoSyncError(f"Target-aware replacement validation failed: {error}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(repo_sync.encode_payload(repo_sync.build_payload(replacement, patch)), encoding="utf-8")
+    with output.open("x", encoding="utf-8") as stream:
+        stream.write(repo_sync.encode_payload(repo_sync.build_payload(replacement, patch)))
     info: dict[str, Any] = {
         "bundle": str(output.resolve()),
         "bundle_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
@@ -706,7 +702,7 @@ def analyze_bundle(
                     target_repo,
                     target_id,
                     target_head,
-                    replacement_output.resolve(),
+                    replacement_output,
                 )
             except repo_sync.RepoSyncError as exc:
                 return result_report(UNSAFE, "REPLACEMENT_VALIDATION_FAILED", bundle=str(bundle.resolve()), target=target_info, error=str(exc))
@@ -836,68 +832,44 @@ def receive_command(args: argparse.Namespace) -> dict[str, Any]:
         check_threeway=args.check_3way,
     )
     add_bundle_receipt(report, args.bundle.resolve())
-    write_report(args.report.resolve(), report)
     return report
 
 
 def export_command(args: argparse.Namespace) -> dict[str, Any]:
     source = repo_sync.require_git_repo(args.source_repo.resolve())
     target = repo_sync.require_git_repo(args.target_repo.resolve())
-    if repo_sync.is_dirty(source):
-        report = result_report(UNSAFE, "DIRTY_SOURCE_WORKTREE", source_repo=str(source), target={"repo": str(target)})
-        write_report(args.report.resolve(), report)
-        return report
+    if repo_sync.is_dirty(source, reserved_report=args.report):
+        return result_report(UNSAFE, "DIRTY_SOURCE_WORKTREE", source_repo=str(source), target={"repo": str(target)})
     if repo_sync.is_dirty(target):
-        report = result_report(UNSAFE, "DIRTY_WORKTREE", source_repo=str(source), target={"repo": str(target)})
-        write_report(args.report.resolve(), report)
-        return report
+        return result_report(UNSAFE, "DIRTY_WORKTREE", source_repo=str(source), target={"repo": str(target)})
     base = repo_sync.git_output(source, ["rev-parse", f"{args.base}^{{commit}}"])
     head = repo_sync.git_output(source, ["rev-parse", f"{args.head}^{{commit}}"])
     try:
         repo_sync.describe_changes(source, base, head, args.path)
     except repo_sync.TextEolError as exc:
-        report = result_report(
+        return result_report(
             UNSAFE,
             "TEXT_EOL_NOT_LF",
             source_repo=str(source),
             error=str(exc),
             paths=exc.paths,
         )
-        write_report(args.report.resolve(), report)
-        return report
     source_whitespace = whitespace_findings(source, [base, head, "--", *args.path])
-    command = [
-        sys.executable,
-        str(Path(repo_sync.__file__).resolve()),
-        "export",
-        str(source),
-        "--base",
-        base,
-        "--head",
-        head,
-        "--target-repo",
-        str(target),
-        "--target-id",
-        args.target_id,
-        "--channel",
-        args.channel,
-        "--no-update-state",
-        "--output",
-        str(args.output.resolve()),
-    ]
-    for path in args.path:
-        command.extend(["--path", path])
-    exported = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if exported.returncode:
-        report = result_report(
+    export = argparse.Namespace(
+        repo=source, base=base, head=head, path=args.path, target_repo=target,
+        target_id=args.target_id, channel=args.channel, output=args.output,
+        full=False, all=False, no_update_state=True, overwrite=False,
+    )
+    try:
+        message, _ = repo_sync.export_patch(export, reserved_report=args.report)
+    except (OSError, repo_sync.RepoSyncError) as exc:
+        return result_report(
             UNSAFE,
             "EXPORT_FAILED",
             source_repo=str(source),
             target={"repo": str(target)},
-            error=error_output(exported),
+            error=str(exc),
         )
-        write_report(args.report.resolve(), report)
-        return report
     report = analyze_bundle(
         args.output,
         target,
@@ -915,10 +887,9 @@ def export_command(args: argparse.Namespace) -> dict[str, Any]:
         "head": head,
         "paths": args.path,
         "diff_check": "completed",
-        "export_stdout": text_output(exported),
+        "export_stdout": message,
         "state_updated": False,
     }
-    write_report(args.report.resolve(), report)
     return report
 
 
@@ -949,13 +920,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def execute(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        return args.func(args)
+    except (OSError, repo_sync.RepoSyncError) as exc:
+        return result_report(UNSAFE, "UNSAFE_ERROR", error=str(exc))
+
+
 def main() -> int:
     args = build_parser().parse_args()
-    try:
-        report = args.func(args)
-    except (OSError, repo_sync.RepoSyncError) as exc:
-        report = result_report(UNSAFE, "UNSAFE_ERROR", error=str(exc))
-        write_report(args.report.resolve(), report)
+    report = repo_sync.run_reported(args, execute)
+    if report is None:
+        return 1
     print(json.dumps(report, sort_keys=True))
     return exit_code(report)
 

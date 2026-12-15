@@ -4,6 +4,10 @@ This reference covers patch mode. For canonical full tracked-tree convergence, u
 
 ## End-to-end runner
 
+Выбирай разные свободные пути `--report`, `--output` и `--replacement-output`
+вне приёмника. Совпадение с пакетом или занятый путь останавливает команду
+до записи с причиной в stderr. Для повтора используй новый путь отчёта.
+
 Export against a clean local checkout representing the intended receiver context. The runner resolves source refs, reviews the selected diff, captures the expected target checkpoint, builds the self-contained handoff, then checks/applies/verifies it only in a disposable clone:
 
 ```bash
@@ -98,7 +102,8 @@ Case-only renames stop as `UNSUPPORTED_PLATFORM` when `core.ignorecase=true`; on
 
 A `READY` receipt means candidate readiness, not permission for this skill to mutate the real target. The receiver's explicit apply phase must start from the recorded actual target HEAD and clean worktree, inspect and check the same candidate again, then record apply summary, post-apply diff, postimage hashes, required tests, resulting commit, and any exclusions in the receipt. Any drift returns to receive preflight.
 
-This skill never performs that real apply, tests that require target mutation, commit, push, or transfer.
+В режиме patch этот инструмент не применяет изменения к приёмнику, не
+запускает там тесты с записью, не создаёт коммит и не передаёт данные.
 
 ## Legacy tools and outputs
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,15 @@ RENDER = SCRIPTS / "render_sync_docs.py"
 WORKFLOW = SCRIPTS / "sync_workflow.py"
 SKILL_DOC = SCRIPTS.parent / "SKILL.md"
 VALIDATION_GUIDE = SCRIPTS.parent / "references" / "validation-and-outputs.md"
+
+
+def setUpModule():
+    # Keep temporary repositories independent of a calling Git hook or work tree.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+    isolated = mock.patch.dict(os.environ, env, clear=True)
+    isolated.start()
+    unittest.addModuleCleanup(isolated.stop)
 
 
 def run(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -105,6 +115,61 @@ def clone_at(repo: Path, destination: Path, revision: str) -> None:
 
 
 class SyncToolsTest(unittest.TestCase):
+    def test_repository_contract_records_per_mode_effects(self) -> None:
+        contract = (VALIDATION_GUIDE.parent / "repository-contract.md").read_text(encoding="utf-8")
+        for command, tokens in {
+            "sync_workflow.py receive": ("--replacement-output", "real_target_modified: false"),
+            "repo_snapshot_sync.py plan": ("plan_sha256", "real_target_modified: false"),
+            "repo_snapshot_sync.py apply": ("--confirm-converge", "--plan-sha256", "real_target_modified: true"),
+        }.items():
+            with self.subTest(command=command):
+                rows = [line for line in contract.splitlines() if line.startswith(f"| `{command}`")]
+                self.assertEqual(len(rows), 1)
+                for token in ("--report", *tokens):
+                    self.assertIn(token, rows[0])
+        for token in ("content_b85", "R100", ".env", "TEXT_EOL_NOT_LF"):
+            self.assertIn(f"`{token}`", contract)
+
+    def test_patch_export_can_write_a_new_report_in_clean_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, base, _ = make_repo(root)
+            target = root / "target"
+            clone_at(repo, target, base)
+            result = run(sys.executable, str(WORKFLOW), "export", str(repo), "--base", base,
+                         "--path", "service.txt", "--target-repo", str(target), "--target-id", "test",
+                         "--output", str(root / "out.sync"), "--report", str(repo / "new.json"), check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads((repo / "new.json").read_bytes())["outcome"], "READY")
+            manifest, _ = repo_sync.read_bundle(root / "out.sync")
+            self.assertFalse(manifest["dirty_worktree_at_export"])
+
+    def test_patch_report_collision_stops_before_export_or_receive(self) -> None:
+        for mode, name in (("export", "out.sync"), ("export", "replacement.sync"),
+                           ("receive", "input.sync"), ("receive", "target/service.txt"),
+                           ("receive", "local.json")):
+            with self.subTest(mode=mode, name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                repo, base, _ = make_repo(root)
+                target = root / "target"
+                clone_at(repo, target, base)
+                bundle, output = root / "input.sync", root / "out.sync"
+                bundle.write_bytes(b"broken")
+                (root / "local.json").write_bytes(b"keep")
+                args = (["export", str(repo), "--base", base, "--path", "service.txt",
+                         "--output", str(output)] if mode == "export" else ["receive", str(bundle)])
+                paths = [target / "service.txt", target / ".git/index", bundle, root / "local.json"]
+                before = [path.read_bytes() for path in paths]
+                result = run(sys.executable, str(WORKFLOW), *args, "--target-id", "test",
+                             "--target-repo", str(target), "--replacement-output", str(root / "replacement.sync"),
+                             "--report", str(root / name), check=False)
+                self.assertEqual([path.read_bytes() for path in paths], before)
+                self.assertFalse(output.exists())
+                self.assertFalse((root / "replacement.sync").exists())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--report", result.stderr)
+                self.assertNotIn("READY", result.stdout)
+
     def test_whitespace_tool_failure_is_blocking(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(repo_sync.RepoSyncError, "repository"):

@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import Any
+from typing import Any, Callable
 
 import repo_sync
 
@@ -42,6 +42,10 @@ WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 
 class SnapshotError(Exception):
     """Expected snapshot workflow failure."""
+
+
+class StalePlan(SnapshotError):
+    """The reviewed package, target or operation list changed."""
 
 
 class WorktreeIncompatible(SnapshotError):
@@ -96,11 +100,6 @@ def report(outcome: str, classification: str, **values: Any) -> dict[str, Any]:
         "transfer_performed": False,
         **values,
     }
-
-
-def write_report(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def safe_path(path: str) -> str:
@@ -448,14 +447,14 @@ def read_snapshot(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
 
 
 def tracked_dirty(repo: Path) -> bool:
-    result = repo_sync.run_git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=no"])
+    result = repo_sync.run_git(repo, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no"])
     if result.returncode:
         raise SnapshotError(error_text(result) or "git status failed")
     return bool(result.stdout)
 
 
 def index_files(repo: Path) -> dict[str, dict[str, Any]]:
-    result = repo_sync.run_git(repo, ["ls-files", "-s", "-z"])
+    result = repo_sync.run_git(repo, ["ls-files", "-s", "-v", "-z"])
     if result.returncode:
         raise SnapshotError(error_text(result) or "git ls-files failed")
     entries: list[tuple[str, str, str]] = []
@@ -464,12 +463,15 @@ def index_files(repo: Path) -> dict[str, dict[str, Any]]:
         if not separator:
             raise SnapshotError("Invalid git index record")
         try:
-            mode, oid, stage = header.decode("ascii").split()
+            tag, mode, oid, stage = header.decode("ascii").split()
             path = raw_path.decode("utf-8")
         except (UnicodeDecodeError, ValueError) as exc:
             raise SnapshotError("Snapshot requires UTF-8 target paths") from exc
         if stage != "0" or mode not in {"100644", "100755", "120000"}:
             raise SnapshotError(f"Unsupported target index entry at {path}")
+        # With -v, S marks skip-worktree and lowercase marks assume-unchanged.
+        if tag != "H":
+            raise SnapshotError(f"Cannot verify {path} with skip-worktree or assume-unchanged set")
         entries.append((path, mode, oid))
     contents = cat_blobs(repo, [oid for _, _, oid in entries])
     return {
@@ -681,18 +683,27 @@ def apply_to_repo(
     canonical: list[dict[str, Any]],
     blobs: dict[str, bytes],
     plan: dict[str, list[str]],
+    *,
+    reviewed_head: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
-    if tracked_dirty(repo):
-        raise SnapshotError("Target tracked/index state changed before apply")
-    if make_plan(canonical, index_files(repo)) != plan:
-        raise SnapshotError("Target tracked tree changed after plan")
-    collisions = untracked_collisions(repo, plan["add"])
-    if collisions:
-        raise SnapshotError(f"Late untracked path collision: {', '.join(collisions)}")
+    def check_target() -> None:
+        if tracked_dirty(repo):
+            raise SnapshotError("Target tracked/index state changed before apply")
+        if make_plan(canonical, index_files(repo)) != plan:
+            raise StalePlan("Target tracked tree changed after plan")
+        collisions = untracked_collisions(repo, plan["add"])
+        if collisions:
+            raise SnapshotError(f"Late untracked path collision: {', '.join(collisions)}")
+
+    check_target()
     affected = sorted(plan["add"] + plan["replace"] + plan["delete"])
     expected = {item["path"]: item for item in canonical}
-    original_commit = repo_sync.git_output(repo, ["rev-parse", "HEAD^{commit}"])
     backup = worktree_backup(repo, affected)
+    if reviewed_head is not None:
+        check_target()
+        original_commit = reviewed_head()
+    else:
+        original_commit = repo_sync.git_output(repo, ["rev-parse", "HEAD^{commit}"])
     try:
         for path in sorted(plan["delete"] + plan["replace"], reverse=True):
             remove_path(repo, path)
@@ -751,19 +762,39 @@ def clone_at(
                 write_file(destination, {"path": path, "mode": mode}, content)
 
 
+def target_identity(target_arg: Path) -> dict[str, Any]:
+    target = repo_sync.require_git_repo(target_arg.resolve())
+    git_dir = Path(repo_sync.git_output(target, ["rev-parse", "--absolute-git-dir"])).resolve()
+    worktree, metadata = target.stat(), git_dir.stat()
+    return {
+        "repo": str(target),
+        "worktree_id": [worktree.st_dev, worktree.st_ino],
+        "git_dir": str(git_dir),
+        "git_dir_id": [metadata.st_dev, metadata.st_ino],
+        "head": repo_sync.git_output(target, ["rev-parse", "HEAD^{commit}"]),
+    }
+
+
+def plan_digest(bundle_sha256: str, target: dict[str, Any], plan: dict[str, list[str]]) -> str:
+    reviewed = {"bundle_sha256": bundle_sha256, "target": target, "plan": plan}
+    encoded = json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def analyze(
     bundle: Path,
     target_arg: Path,
     *,
     disposable: bool,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, bytes], Path]:
-    manifest, blobs = read_snapshot(bundle.resolve())
-    target = repo_sync.require_git_repo(target_arg.resolve())
-    target_head = repo_sync.git_output(target, ["rev-parse", "HEAD^{commit}"])
-    target_info = {"repo": str(target), "head": target_head}
+    data = bundle.read_bytes()
+    manifest, blobs = decode_snapshot(data)
+    target_info = target_identity(target_arg)
+    target = Path(target_info["repo"])
+    target_head = target_info["head"]
     common = {
         "bundle": str(bundle.resolve()),
-        "bundle_sha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+        "bundle_sha256": hashlib.sha256(data).hexdigest(),
         "target": target_info,
         "canonical": manifest["canonical"],
         "transport_security": PLAINTEXT_SECURITY,
@@ -883,6 +914,7 @@ def snapshot_manifest(
         "authorization": {
             "export_acknowledgement_flag": "--acknowledge-full-snapshot",
             "apply_flag": "--confirm-converge",
+            "plan_digest_flag": "--plan-sha256",
             "automatic_apply": False,
         },
         "handoff": {
@@ -892,7 +924,7 @@ def snapshot_manifest(
                 "plan": "python scripts/repo_snapshot_sync.py plan PACKAGE.sync TARGET_REPO --report plan.json",
                 "apply": (
                     "python scripts/repo_snapshot_sync.py apply PACKAGE.sync TARGET_REPO "
-                    "--confirm-converge --report apply.json"
+                    "--confirm-converge --plan-sha256 PLAN_SHA256 --report apply.json"
                 ),
             },
             "required_receiver_sequence": [
@@ -909,11 +941,13 @@ def snapshot_manifest(
                 "untracked_or_ignored_path_collision",
                 "unsupported_gitlink_or_platform_path",
                 "missing_explicit_confirmation",
+                "missing_or_stale_plan_digest",
             ],
             "receipt_template": {
                 "outcome": None,
                 "classification": None,
                 "actual_target_head": None,
+                "plan_sha256": None,
                 "plan": {"add": [], "replace": [], "delete": [], "unchanged": []},
                 "tracked_tree_match": None,
                 "rollback_command": None,
@@ -934,7 +968,7 @@ def export_command(args: argparse.Namespace) -> dict[str, Any]:
     source = repo_sync.require_git_repo(args.source_repo.resolve())
     if tracked_dirty(source):
         return report(UNSAFE, "CANONICAL_TRACKED_DIRTY", canonical={"repo": str(source)})
-    output = args.output.resolve()
+    output = args.output
     if output.exists():
         return report(UNSAFE, "OUTPUT_COLLISION", error=f"Output already exists: {output}")
     if output.suffix != ".sync":
@@ -952,7 +986,8 @@ def export_command(args: argparse.Namespace) -> dict[str, Any]:
     manifest = snapshot_manifest(source, args.direction, commit, tree, files, excluded, allow, deny)
     plaintext = encode_snapshot(manifest, blobs)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(plaintext)
+    with output.open("xb") as stream:
+        stream.write(plaintext)
     script = str(Path(__file__).resolve())
     return report(
         READY,
@@ -980,17 +1015,22 @@ def inspect_command(args: argparse.Namespace) -> dict[str, Any]:
 
 def plan_command(args: argparse.Namespace) -> dict[str, Any]:
     value, _, _, _ = analyze(args.bundle, args.target_repo, disposable=True)
+    if value["outcome"] == UNSAFE:
+        return value
+    value["plan_sha256"] = plan_digest(value["bundle_sha256"], value["target"], value["plan"])
     value["usage"] = {
         "apply": shlex.join(
             [
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "apply",
-                str(args.bundle.resolve()),
-                str(args.target_repo.resolve()),
+                str(args.bundle.absolute()),
+                str(args.target_repo.absolute()),
                 "--confirm-converge",
+                "--plan-sha256",
+                value["plan_sha256"],
                 "--report",
-                str(args.report.with_name(f"{args.report.stem}-apply.json").resolve()),
+                str(args.report.with_name(f"{args.report.stem}-apply.json")),
             ]
         )
     }
@@ -1002,16 +1042,31 @@ def apply_command(args: argparse.Namespace) -> dict[str, Any]:
         return report(
             UNSAFE,
             "CONFIRMATION_REQUIRED",
-            error="Snapshot apply requires explicit --confirm-converge after reviewing the dry-run plan.",
+            error="Review the plan, then pass --confirm-converge and --plan-sha256.",
         )
     value, manifest, blobs, target = analyze(args.bundle, args.target_repo, disposable=True)
     if value["outcome"] == UNSAFE:
         return value
+    if not args.plan_sha256:
+        return report(UNSAFE, "CONFIRMATION_REQUIRED", error="Pass --plan-sha256 from the reviewed plan.")
+    plan = value["plan"]
+    if args.plan_sha256 != plan_digest(value["bundle_sha256"], value["target"], plan):
+        return report(UNSAFE, "STALE_PLAN", error="Run plan again and review the current changes.")
+    value["plan_sha256"] = args.plan_sha256
     if value["classification"] == "IN_SYNC":
         return value
-    plan = value["plan"]
+
+    def reviewed_head() -> str:
+        digest = hashlib.sha256(args.bundle.read_bytes()).hexdigest()
+        current = target_identity(args.target_repo)
+        if args.plan_sha256 != plan_digest(digest, current, plan):
+            raise StalePlan("Snapshot or target changed before staging. Run plan again.")
+        return current["head"]
+
     try:
-        verification = apply_to_repo(target, manifest["files"], blobs, plan)
+        verification = apply_to_repo(target, manifest["files"], blobs, plan, reviewed_head=reviewed_head)
+    except StalePlan as exc:
+        return report(UNSAFE, "STALE_PLAN", error=str(exc))
     except RollbackIncomplete as exc:
         failure = exc.to_report()
         failure.update(
@@ -1073,27 +1128,32 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("target_repo", type=Path)
     plan.add_argument("--report", required=True, type=Path)
     plan.set_defaults(func=plan_command)
-    apply = commands.add_parser("apply", help="explicitly stage canonical tracked-tree convergence")
+    apply = commands.add_parser("apply", allow_abbrev=False, help="explicitly stage canonical tracked-tree convergence")
     apply.add_argument("bundle", type=Path)
     apply.add_argument("target_repo", type=Path)
     apply.add_argument("--confirm-converge", action="store_true")
+    apply.add_argument("--plan-sha256", help="plan_sha256 from the reviewed snapshot plan")
     apply.add_argument("--report", required=True, type=Path)
     apply.set_defaults(func=apply_command)
     return parser
 
 
+def execute(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        return args.func(args)
+    except RollbackIncomplete as exc:
+        return exc.to_report()
+    except repo_sync.TextEolError as exc:
+        return report(UNSAFE, "TEXT_EOL_NOT_LF", error=str(exc), paths=exc.paths)
+    except (OSError, SnapshotError, repo_sync.RepoSyncError) as exc:
+        return report(UNSAFE, "UNSAFE_ERROR", error=str(exc))
+
+
 def main() -> int:
     args = build_parser().parse_args()
-    try:
-        value = args.func(args)
-    except RollbackIncomplete as exc:
-        value = exc.to_report()
-    except repo_sync.TextEolError as exc:
-        value = report(UNSAFE, "TEXT_EOL_NOT_LF", error=str(exc), paths=exc.paths)
-    except (OSError, SnapshotError, repo_sync.RepoSyncError) as exc:
-        value = report(UNSAFE, "UNSAFE_ERROR", error=str(exc))
-    if hasattr(args, "report"):
-        write_report(args.report.resolve(), value)
+    value = repo_sync.run_reported(args, execute)
+    if value is None:
+        return 1
     print(json.dumps(value, sort_keys=True))
     if args.command == "inspect":
         return 1 if value.get("outcome") == UNSAFE else 0
