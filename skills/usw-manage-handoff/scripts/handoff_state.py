@@ -175,6 +175,22 @@ _DescriptorDirectory = SAFE_ACCESS.DescriptorDirectory
 _PathnameDirectory = SAFE_ACCESS.PathnameDirectory
 
 
+def _open_lock_file(lock_path: Path) -> int:
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    # On Windows even exclusive creation can follow a dangling symlink.
+    try:
+        entry = SAFE_ACCESS.reject_link(lock_path)
+    except FileNotFoundError:
+        try:
+            return os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # A concurrent creator won. Validate its entry before reopening.
+            entry = SAFE_ACCESS.reject_link(lock_path)
+    if not stat.S_ISREG(entry.st_mode):
+        raise OSError("lock must be a regular file")
+    return os.open(lock_path, flags)
+
+
 @contextmanager
 def _exclusive_lock_file(path: Path):
     """Serialize transitions where flock is unavailable.
@@ -186,13 +202,7 @@ def _exclusive_lock_file(path: Path):
 
     lock_path = path / ".lock"
     try:
-        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        try:
-            descriptor = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            if not stat.S_ISREG(SAFE_ACCESS.reject_link(lock_path).st_mode):
-                raise OSError("lock must be a regular file")
-            descriptor = os.open(lock_path, flags)
+        descriptor = _open_lock_file(lock_path)
     except OSError as error:
         raise HandoffError(
             "unsafe_handoff", f"cannot open handoff lock: {lock_path}"

@@ -161,10 +161,7 @@ class WindowsLockingTests(unittest.TestCase):
                 self.assertRaises(HANDOFF.HandoffError) as caught:
             HANDOFF.read_handoff(project)
         self.assertEqual("unsafe_handoff", caught.exception.code)
-        for call in opened.call_args_list:
-            if Path(call.args[0]) == project / ".usw/.lock":
-                exclusive = os.O_CREAT | os.O_EXCL
-                self.assertEqual(exclusive, call.args[1] & exclusive)
+        self.assertNotIn(project / ".usw/.lock", [Path(call.args[0]) for call in opened.call_args_list])
         self.assertEqual(initial, router.read_bytes())
         if os.name != "nt":
             self.assertFalse(fake.calls)
@@ -206,6 +203,24 @@ class WindowsLockingTests(unittest.TestCase):
                     mock.patch.object(os, "lstat", side_effect=reparse):
                 self.assert_read_rejects_lock(project)
             self.assertEqual(b"keep", path.read_bytes())
+
+    def test_lock_rechecks_another_process_creating_the_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project = self.workspace(Path(raw).resolve())
+            path = project / ".usw/.lock"
+            original_open = os.open
+
+            def competing_create(entry, flags, *args, **kwargs):
+                if entry == path and flags & os.O_CREAT:
+                    self.assertTrue(flags & os.O_EXCL)
+                    path.write_bytes(b"existing")
+                return original_open(entry, flags, *args, **kwargs)
+
+            fake = FakeMsvcrt()
+            with self.as_windows(fake), mock.patch.object(os, "open", side_effect=competing_create):
+                with HANDOFF._locked_local_directory(project):
+                    self.assertEqual(b"existing", path.read_bytes())
+            self.assertEqual([(fake.LK_NBLCK, 1), (fake.LK_UNLCK, 1)], fake.calls)
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows junctions")
     def test_native_windows_lock_rejects_junction_to_external_directory(self):
