@@ -5,6 +5,8 @@ description: Create or update one role-authorized planning artifact or immutable
 
 # Manage USW artifacts
 
+> **Архив. Не использовать как действующую инструкцию USW.** Эксперимент завершён.
+
 - Inputs: validated `usw.yaml`, one artifact role, exact target/reference set,
   content or receipt decision, and scenario Write authority.
 - Permitted writes: the one authorized planning artifact, or one new receipt

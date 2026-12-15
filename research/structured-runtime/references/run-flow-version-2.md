@@ -1,5 +1,7 @@
 # Экспериментальное исполнение structured flow version-2
 
+> **Архив. Не использовать как действующую инструкцию USW.** Эксперимент завершён.
+
 Использовать этот reference только с явным `--experimental-structured` после
 того, как strict validator выбрал точную версию `version-2`. Default run читает
 тот же файл как обычный Markdown и этот reference не открывает.

@@ -18,7 +18,7 @@ change a skill automatically.
   authoritative after the current run belongs in `openspec/`.
 - **USW flows and cookbooks are the normal operational layer.** They describe
   how recurring work is performed, reviewed and handed off. The
-  [text-first contract](../../README.md#text-first-execution) keeps that process
+  [text-first contract](../../README.md#flow) keeps that process
   readable and project-owned.
 - **Superpowers practices are temporary working techniques.** Use one only when
   its trigger is present, then return its useful evidence or decision to the
