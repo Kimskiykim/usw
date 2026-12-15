@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'dev/**']
+    branches: [main, dev, 'dev/**']
   pull_request:
 
 concurrency:
@@ -11,13 +11,14 @@ concurrency:
 
 jobs:
   tests:
-    name: Tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # Floor is the version init_usw.py requires; latest guards against drift.
         python-version: ['3.10', '3.13']
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,28 +29,21 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Run test suite
-        run: python -m unittest discover -s tests
+        run: python -m unittest discover -s tests -v
 
       - name: Check changed lines for whitespace errors
-        if: github.event_name == 'pull_request'
-        run: git diff --check ${{ github.event.pull_request.base.sha }}..HEAD
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: python dev/check_whitespace.py ${{ github.event.pull_request.base.sha }} HEAD
 
-  windows:
-    name: Tests (Windows, Python ${{ matrix.python-version }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.10', '3.13']
+  sync-tools:
+    name: External sync tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Run test suite
-        run: python -m unittest discover -s tests
+          python-version: '3.13'
+      - run: python -m unittest discover -s dev/skills/export-external-sync-bundles/scripts -v
 
   openspec:
     name: OpenSpec validation
