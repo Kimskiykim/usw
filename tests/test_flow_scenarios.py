@@ -225,10 +225,11 @@ class TextFlowContractTests(unittest.TestCase):
 
     def test_opsx_infeasible_closes_common_barrier(self):
         content = (ROOT / "usw/flows/opsx-intent2spec.md").read_text(encoding="utf-8")
-        review, barrier = content.split("#### 7.2. ", 1)[1].split(
-            "#### Общий барьер перед шагом 8", 1
-        )
-        barrier = barrier.split("### 8. ", 1)[0]
+        route, criteria = content.split("## Критерии ревью", 1)
+        review = criteria.split("#### 7.2. ", 1)[1]
+        barrier = route.split("#### Общий барьер перед шагом 8", 1)[1].split("### 8. ", 1)[0]
+        self.assertIn("[критериям ревью](#критерии-ревью)", route)
+        self.assertIn("#### 7.1. ", criteria)
         for name, section in (("7.2", review), ("barrier", barrier)):
             with self.subTest(section=name):
                 self.assertTrue("`gate-7.2: infeasible" in section)
@@ -249,6 +250,18 @@ class TextFlowContractTests(unittest.TestCase):
                 self.assertIn(token, content)
         for obsolete in ("`change.md`", "openspec/changes/<slug>/", "три формальных артефакта"):
             self.assertNotIn(obsolete, content)
+    def test_dev_test_examples_keep_the_same_preflight_and_review_exits(self):
+        project = (ROOT / "usw/flows/dev-test.md").read_text(encoding="utf-8")
+        for folder in ("usw/flows/examples", "skills/usw-initialize-project/templates/flows/examples"):
+            copy = (ROOT / folder / "dev-test.md").read_text(encoding="utf-8")
+            self.assertEqual(project.split("## Dependencies", 1)[1], copy.split("## Dependencies", 1)[1])
+        self.assertLess(project.index("вернуть `blocked`"), project.index("`implement-and-check`"))
+        presentation = project.split("`present-reviews`", 1)[1].split("`iterate-findings`", 1)[0]
+        for outcome in ("`clean`", "`incomplete`", "`needs-attention`"):
+            self.assertIn(outcome, presentation)
+        self.assertIn("первый подходящий исход", presentation)
+        self.assertLess(presentation.index("`incomplete`"), presentation.index("`needs-attention`"))
+
     def test_active_project_flows_use_text_first_contracts(self):
         chat = (ROOT / "usw/flows/chat-review.md").read_text(encoding="utf-8")
         development = (ROOT / "usw/flows/dev-test.md").read_text(encoding="utf-8")

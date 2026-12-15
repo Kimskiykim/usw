@@ -46,7 +46,7 @@ class PackageLayoutTests(unittest.TestCase):
                 continue
             with self.subTest(path=path):
                 name = path.parent.name if path.name == "FLOW.md" else path.stem
-                content = path.read_text()
+                content = path.read_text(encoding="utf-8")
                 self.assertRegex(content, rf"\A---\nname: {re.escape(name)}\ndescription: [^\n]+\n---\n")
         for path in (flows / "examples").glob("*.md"):
             template = ROOT / "skills/usw-initialize-project/templates/flows/examples" / path.name
@@ -238,7 +238,7 @@ class PackageLayoutTests(unittest.TestCase):
             "`<name>.md`",
             "`<name>/FLOW.md`",
             "`ambiguous_flow_layout`",
-            "`resolve`",
+            "inspect --origin <origin> <project> <shared-root> <name>",
         ):
             self.assertIn(fragment, skill)
 
@@ -429,10 +429,10 @@ class PackageLayoutTests(unittest.TestCase):
             "`executable-with-risks`",
             "`not-executable`",
             "`insufficient-data`",
-            "Terminal paths",
-            "Dependencies",
-            "Findings",
-            "Scenario trace",
+            "## Пути завершения",
+            "## Зависимости",
+            "## Находки",
+            "## Трасса сценария",
             "`blocking`",
             "`risk`",
             "`confirmed`",

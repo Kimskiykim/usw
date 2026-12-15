@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,18 @@ class WorkDeliveryFlowsTests(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
                 path.write_bytes(old)
 
+    def test_invalid_context_is_json_even_with_a_restricted_output_encoding(self):
+        for name in NAMES:
+            with self.subTest(name=name):
+                result = subprocess.run(
+                    [sys.executable, FLOWS / name / "scripts/check_context.py",
+                     self.project, "--role", "developer"],
+                    env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+                    input=b"{}", capture_output=True,
+                )
+                self.assertEqual(1, result.returncode)
+                self.assertEqual("invalid_context", json.loads(result.stdout)["error"])
+
     def test_missing_or_malformed_context_and_wrong_role_are_rejected(self):
         cases = [[], {}, {**self.manifest, "role": "tester"},
                  {**self.manifest, "scope": []},
@@ -116,7 +129,7 @@ class WorkDeliveryFlowsTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 data = json.loads(result.stdout)
                 self.assertEqual(str(package), data["flow_directory"])
-                self.assertEqual((package / "FLOW.md").read_text(), data["markdown"])
+                self.assertEqual((package / "FLOW.md").read_bytes().decode("utf-8"), data["markdown"])
                 self.assertFalse((self.project / ".usw/HANDOFF.md").exists())
                 result, _ = self.guard(script=package / "scripts/check_context.py")
                 self.assertEqual(0, result.returncode)
@@ -129,8 +142,8 @@ class WorkDeliveryFlowsTests(unittest.TestCase):
             for token in (f"name: {name}", "protocol.md", "scripts/check_context.py",
                           "decision_required", "blocked", "handoff: false"):
                 self.assertIn(token, text)
-        human = (FLOWS / NAMES[0] / "FLOW.md").read_text()
-        team = (FLOWS / NAMES[1] / "FLOW.md").read_text()
+        human = (FLOWS / NAMES[0] / "FLOW.md").read_text(encoding="utf-8")
+        team = (FLOWS / NAMES[1] / "FLOW.md").read_text(encoding="utf-8")
         self.assertIn("approve", human)
         self.assertIn("HUMAN", team)
         self.assertIn("наблюдател", team.lower())

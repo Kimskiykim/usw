@@ -84,7 +84,7 @@ def main():
         result = {"ok": False, "error": error.code, "detail": str(error)}
     except (ValueError, OSError, RuntimeError) as error:
         result = {"ok": False, "error": "invalid_context", "detail": str(error)}
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(result))
     return 0 if result["ok"] else 1
 
 

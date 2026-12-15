@@ -1,7 +1,7 @@
 # Tasks: {{title}}
 
-Use stable IDs and link every executable leaf task to its granular task file.
-The checkbox in this file is the completion source of truth.
+Использовать стабильные ID. Каждую исполнимую задачу связать с её task.md.
+Выполнение отмечать только флажком в этом файле.
 
 ## 1. {{phase}}
 

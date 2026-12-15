@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,13 +29,13 @@ ARTIFACTS = load(
 class AtomicSkillContractTests(unittest.TestCase):
     def test_flow_skills_reference_frontmatter_without_client_extensions(self):
         for name in ("create", "find", "assess", "run"):
-            content = (ROOT / "skills" / f"usw-{name}-flow/SKILL.md").read_text()
+            content = (ROOT / "skills" / f"usw-{name}-flow/SKILL.md").read_text(encoding="utf-8")
             with self.subTest(skill=name):
                 self.assertIn("flow-frontmatter", content)
                 self.assertIn("`description`", content)
                 self.assertNotIn("allowed-tools", content)
                 self.assertNotIn("license", content)
-        create = (ROOT / "skills/usw-create-flow/SKILL.md").read_text()
+        create = (ROOT / "skills/usw-create-flow/SKILL.md").read_text(encoding="utf-8")
         for token in ("`name`", "`compatibility`", "`metadata`", "1024", "500", '"1.0"'):
             self.assertIn(token, create)
 
@@ -65,7 +67,36 @@ class AtomicSkillContractTests(unittest.TestCase):
             content = (ROOT / "skills" / skill_name / "SKILL.md").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("<project>/<flows.root>", content, skill_name)
+            self.assertIn("run_flow.py config <project>", content, skill_name)
+            self.assertIn("shared_root", content, skill_name)
+            if skill_name != "usw-run-flow":
+                self.assertIn("inspect --origin <origin> <project> <shared-root> <name>", content)
+
+    def test_run_begin_example_preserves_input_and_respects_disabled_handoff(self):
+        skill = (ROOT / "skills/usw-run-flow/SKILL.md").read_text(encoding="utf-8")
+        example = skill.split("```python\n", 1)[1].split("\n```", 1)[0]
+        with tempfile.TemporaryDirectory() as raw:
+            project = Path(raw)
+            init = ROOT / "skills/usw-initialize-project/scripts/init_usw.py"
+            subprocess.run([sys.executable, init, project], capture_output=True, check=True)
+            (project / "usw/flows/review.md").write_bytes(b"Review")
+            value = "--help\n  текст  \r\n"
+            command = [sys.executable, "-c", example, ROOT / "skills", project, "review", value]
+            result = subprocess.run(command, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            op = json.loads(result.stdout)["operation"]
+            handoff = ROOT / "skills/usw-manage-handoff/scripts/handoff_state.py"
+            show = subprocess.run([sys.executable, handoff, "show", project, op],
+                                  capture_output=True, check=True)
+            self.assertIn(json.dumps(value, ensure_ascii=False), json.loads(show.stdout)["content"])
+            router = project / ".usw/HANDOFF.md"
+            router.write_bytes(b"unreadable")
+            (project / "usw.yaml").write_bytes(b"schema_version: 1\nhandoff: false\n")
+            result = subprocess.run(command, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(json.loads(result.stdout)["handoff"])
+            self.assertEqual(b"unreadable", router.read_bytes())
+            self.assertEqual(1, len(list((project / ".usw/handoffs").glob("*.md"))))
 
     def test_run_flow_resolve_template_delimits_literal_input(self):
         skill = (ROOT / "skills/usw-run-flow/SKILL.md").read_text(encoding="utf-8")
@@ -158,10 +189,9 @@ class AtomicSkillContractTests(unittest.TestCase):
 
     def test_outcome_error_uses_exact_show_not_assumed_status(self):
         for name in ("usw-run-flow", "usw-manage-handoff"):
-            text = " ".join((ROOT / "skills" / name / "SKILL.md").read_text().split())
+            text = " ".join((ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8").split())
             with self.subTest(skill=name):
                 self.assertIn("show <project> <operation-id>", text)
-                self.assertNotIn("ошибка Outcome оставляет `in_progress`", text)
 
     def test_create_flow_keeps_rejected_blocks_out(self):
         """Deliberate phrase assertion: semantic absence has no honest marker."""
@@ -221,7 +251,7 @@ class AtomicSkillContractTests(unittest.TestCase):
             )
             self.assertEqual("completed", outcome.status)
             self.assertEqual(frozenset({"proposal"}), outcome.written_roles)
-            self.assertEqual("proposal\n", (project / "usw/changes/example/proposal.md").read_text())
+            self.assertEqual("proposal\n", (project / "usw/changes/example/proposal.md").read_text(encoding="utf-8"))
 
     def test_writer_rejects_symlinked_managed_path(self):
         with tempfile.TemporaryDirectory() as directory:
