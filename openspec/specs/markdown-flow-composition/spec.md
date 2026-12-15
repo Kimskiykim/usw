@@ -6,13 +6,12 @@
 ## Requirements
 
 ### Requirement: Обычный Markdown является форматом по умолчанию
-`usw-create-flow` SHALL создавать обычный Markdown без version или DSL, если
-пользователь явно не выбрал `-s` или `--structured`. Оба selectors SHALL выбирать
-один и тот же authoring style `version-2`. Для нового flow без флага выбора
-стиля скилл SHALL до первого черновика кратко сообщить о доступном `version-2`,
-`--structured`, `-s` и маркерах `CALL`, `GATE`, `LOOP`, `PARALLEL`, пояснив,
-что это подсказки для модели, а не исполняемый язык. Сообщение MUST NOT
-останавливать создание в обычном формате или требовать отдельного решения.
+Без явного выбора стиля `usw-create-flow` SHALL создавать обычный Markdown без
+версии и DSL. Явные `-s` и `--structured` SHALL выбирать один стиль `version-2`.
+До первого черновика нового flow без явного выбора стиля навык SHALL кратко назвать `version-2`,
+`--structured`, `-s` и маркеры `CALL`, `GATE`, `LOOP`, `PARALLEL` как подсказки
+модели без исполняемой семантики. Сообщение MUST NOT приостанавливать
+обычное создание или требовать отдельного решения.
 
 #### Scenario: Structured selector отсутствует
 - **WHEN** пользователь создаёт flow без `-s` или `--structured`

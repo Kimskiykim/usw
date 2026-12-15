@@ -6,15 +6,12 @@
 ## Requirements
 
 ### Requirement: Один immutable Markdown invocation
-Для каждого root или nested invocation USW SHALL прочитать выбранный flow ровно
-один раз, вычислить identity из тех же bytes, декодировать их как UTF-8 и
-передать модели отдельные immutable values `flow_markdown`, точный абсолютный
-`flow_directory` и `user_input`. `flow_directory` SHALL указывать на каталог
-выбранного entrypoint, происходить только из safe resolver и SHALL NOT
-вычисляться из Markdown или user input. Root invocation SHALL дополнительно
-получить собственную execution identity. Nested invocation SHALL дополнительно
-получить parent root execution identity и branch label как отдельный execution
-context, который flow Markdown и user input не могут заменить.
+Каждый корневой и вложенный вызов USW SHALL прочитать flow один раз, вычислить
+identity по тем же байтам и декодировать их как UTF-8. Модели передаются
+раздельные неизменяемые `flow_markdown`, `flow_directory` и `user_input`.
+Точный абсолютный путь к каталогу точки входа `flow_directory` задаёт только безопасный resolver.
+Корню передаётся собственная execution identity, потомку отдельно — identity
+корня и метка ветки. Подмена каталога или контекста через Markdown и ввод запрещена.
 
 #### Scenario: Flow изменяется после загрузки
 - **WHEN** file изменяется после подготовки root или nested invocation
@@ -33,19 +30,20 @@ context, который flow Markdown и user input не могут замени
 - **THEN** child получает точный абсолютный `<flow-root>/<name>` как `flow_directory`, не приобретая durable route или дополнительных полномочий
 
 ### Requirement: Безопасное разрешение text flow
-USW SHALL разрешать только safe kebab-case name как `<name>.md` или
-`<name>/FLOW.md` внутри выбранного local или shared root. Он MUST проверять
-containment и каждый существующий path component, отклонять symbolic links и
-требовать regular final entrypoint до чтения. Traversal и final read SHALL
-проходить через общую safe-access boundary: descriptor-relative без повторного
-открытия pathname после признания component доверенным на платформах с
-`dir_fd`, либо pathname-based с отклонением reparse point для каждого component
-и повторной проверкой containment на остальных платформах. Если в одном
-выбранном origin существуют оба layout, разрешение MUST остановиться с
-`ambiguous_flow_layout`. Оба flow layout SHALL разрешаться на каждой
-поддерживаемой платформе; `unsupported_safe_flow_platform` MUST NOT быть
-обычным результатом разрешения packaged flow на поддерживаемой платформе.
-Этот resolver обслуживает entrypoint, а не соседние файлы пакета.
+USW SHALL разрешать в local или shared root только безопасные имена kebab-case
+`<name>.md` или `<name>/FLOW.md`. До чтения MUST проверить границы и каждый
+существующий компонент пути, отклонить символьные ссылки и требовать обычный
+файл. Обе формы в одном источнике дают `ambiguous_flow_layout`.
+Resolver обрабатывает только точку входа. Каждая поддерживаемая платформа
+SHALL разрешать обе формы без штатного отказа `unsupported_safe_flow_platform`.
+
+#### Scenario: Обход и чтение точки входа
+- **WHEN** платформа поддерживает `dir_fd`
+- **THEN** общая граница безопасного доступа SHALL выполнять обход и чтение относительно дескрипторов без повторного открытия доверенного компонента по имени
+
+#### Scenario: Проверка пути на остальных платформах
+- **WHEN** платформа не поддерживает `dir_fd`
+- **THEN** обход и чтение SHALL идти по пути через общую границу безопасного доступа с отклонением reparse point каждого компонента и повторной проверкой границ пути
 
 #### Scenario: Промежуточный symlink
 - **WHEN** любой component, ведущий к выбранному flat или packaged flow, является symbolic link
@@ -104,7 +102,6 @@ argv до разделителя. CLI SHALL принимать только по
 - **WHEN** ровно один `--origin shared` либо `--origin=shared` указан до или после subcommand до `--`
 - **THEN** CLI выбирает shared flow и сохраняет input точно
 
-
 ### Requirement: Инструкция Run отделяет буквальный аргумент при вызове resolver
 
 Поставляемая инструкция Run MUST показывать передачу входа скрипту `resolve` одним буквальным аргументом после `--`. Явный `--origin` MUST находиться до этого разделителя. Проверка снятых и недопустимых options MUST применяться к управляющим аргументам. Уже выделенный input MUST оставаться данными.
@@ -149,3 +146,18 @@ nested context MUST NOT предоставлять file-write, external, destruc
   полномочий
 - **THEN** только этот root достигает `decision_required`, а полномочия другой
   operation не наследуются
+
+### Requirement: Единая конфигурация запуска и поиска
+`config <project>` SHALL возвращать абсолютный `shared_root` и логический `handoff` из проверенной конфигурации. Команды `resolve` и `inspect` MUST повторно сверять общий корень и возвращать актуальный `handoff`. Ответы CLI и диагностика ошибок прикладного уровня MUST сохранять JSON при кодировке вывода ASCII.
+
+#### Scenario: Общий корень изменился
+- **WHEN** переданный общий корень расходится с конфигурацией
+- **THEN** команда возвращает `shared_root_mismatch` до чтения выбранной точки входа
+
+#### Scenario: Поиск существующего flow
+- **WHEN** задача ограничена поиском по описанию
+- **THEN** кандидат проверяется через `inspect` с точным источником без входа исполнения и изменения состояния
+
+#### Scenario: Отключённое состояние
+- **WHEN** ответ `resolve` содержит `handoff`, равный false
+- **THEN** исполнитель не вызывает Begin

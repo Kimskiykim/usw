@@ -7,24 +7,12 @@
 ## Requirements
 
 ### Requirement: Initialization учитывает handoff capability
-`/usw-init` SHALL создавать только отсутствующие USW-owned artifacts для
-выбранной v1 configuration и MUST сохранять каждый существующий regular file
-byte-for-byte.
-
-Немедленный inventory SHALL включать:
-
-- `usw.yaml`;
-- `<flows.root>/examples/{chat-review.md,dev-test.md,plan-small-steps.md,refine-intent.md}`;
-- `<flows.root>/examples/README.md` с пояснением назначения примеров;
-- `.usw/.gitignore`;
-- empty routed `.usw/HANDOFF.md` только при effective `handoff: true`.
-
-При `handoff: false` initialization MUST NOT читать, создавать или изменять
-`.usw/HANDOFF.md`, `.usw/handoffs/` или operation-scoped candidates.
-
-Initialization MUST NOT создавать, удалять, перемещать или перезаписывать legacy
-`flow-scenario-analysis.md`, `flow-scenario-development.md` или
-`flow-scenario-testing.md`.
+`/usw-init` SHALL создавать только отсутствующие артефакты USW для выбранной
+конфигурации v1 и MUST сохранять каждый существующий обычный файл побайтово.
+Пустой маршрутизатор `.usw/HANDOFF.md` входит в начальный набор только при
+действующем `handoff: true`. При `handoff: false` инициализация MUST NOT
+читать, создавать или изменять `.usw/HANDOFF.md`, `.usw/handoffs/` или
+черновики отдельных операций.
 
 #### Scenario: Default workspace инициализируется
 - **WHEN** пользователь запускает `/usw-init` без существующей configuration
@@ -81,3 +69,22 @@ Initialization SHALL выполнять create-only additive writes. При не
 #### Scenario: Ошибка оставляет partial bytes нового файла
 - **WHEN** write или close завершается ошибкой после записи части bytes в файл, отсутствовавший до текущей попытки
 - **THEN** только этот incomplete file удаляется, а повторный create-only запуск создаёт его полностью
+
+### Requirement: Начальный набор включает конфигурацию и примеры
+При любом режиме handoff `/usw-init` SHALL сразу обеспечивать наличие
+`usw.yaml`, `.usw/.gitignore`,
+`<flows.root>/examples/{chat-review.md,dev-test.md,plan-small-steps.md,refine-intent.md}`
+и `<flows.root>/examples/README.md` с пояснением назначения примеров.
+
+#### Scenario: Отсутствует только описание примеров
+- **WHEN** все примеры уже есть, но их README отсутствует
+- **THEN** инициализация создаёт описание и сохраняет содержимое каждого примера
+
+### Requirement: Инициализация сохраняет прежние сценарии ролей
+Инициализация MUST NOT создавать, удалять, перемещать или перезаписывать
+прежние `flow-scenario-analysis.md`, `flow-scenario-development.md` или
+`flow-scenario-testing.md`.
+
+#### Scenario: Установка в пустой проект
+- **WHEN** в проекте нет прежних сценариев ролей
+- **THEN** создание примеров не добавляет прежние сценарии

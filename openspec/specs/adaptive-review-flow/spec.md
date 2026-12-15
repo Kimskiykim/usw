@@ -23,15 +23,11 @@ review непосредственно по этим трём блокам; от�
 - **THEN** flow возвращает `decision_required` до запуска subagents
 
 ### Requirement: Review budget выбирается явно или по оценке
-Flow SHALL принимать Markdown-параметр `--reviewers auto|2|3` внутри
-пользовательского input; default SHALL быть `auto`. Значение `auto` SHALL
-выбирать три reviewer-а при любом high-impact trigger либо минимум двух
-uncertainty factors и два reviewer-а во всех остальных случаях.
-
-High-impact triggers SHALL включать security/privacy, irreversible data,
-public API или schema migration, concurrency и deployment. Uncertainty factors
-SHALL включать multi-component scope, ambiguous requirements, weak or missing
-tests/evidence и external integrations.
+Flow SHALL принимать в пользовательском вводе Markdown-параметр
+`--reviewers auto|2|3` со значением по умолчанию `auto`. В режиме `auto`
+flow SHALL назначать троих проверяющих при любом признаке высокого риска
+или хотя бы двух факторах неопределённости. Иначе автоматический выбор
+SHALL давать двоих.
 
 #### Scenario: Низкорисковый локальный scope
 - **WHEN** `--reviewers auto` не обнаруживает high-impact trigger и обнаруживает
@@ -117,3 +113,18 @@ MUST NOT менять reviewed files, автоматически запуска�
 - **WHEN** finding получил `reject-finding`
 - **THEN** он остаётся в review outcome с решением и не входит в
   implementation scope
+
+### Requirement: Автоматический выбор проверяющих учитывает риск и неопределённость
+К признакам высокого риска flow SHALL относить безопасность, приватность,
+необратимые изменения данных, публичный API или миграцию схемы,
+конкурентное выполнение и развёртывание. К факторам неопределённости
+flow SHALL относить охват нескольких компонентов, неоднозначные требования,
+слабые или отсутствующие тесты либо доказательства и внешние интеграции.
+
+#### Scenario: Слабые доказательства при внешней интеграции
+- **WHEN** при автоматическом выборе есть внешняя интеграция и недостаточно доказательств, признаков высокого риска нет
+- **THEN** два фактора неопределённости требуют трёх проверяющих
+
+#### Scenario: Изменяется публичный API
+- **WHEN** выбран автоматический режим, изменение касается публичного API без иных признаков риска или неопределённости
+- **THEN** одного этого признака достаточно для выбора трёх проверяющих
