@@ -85,12 +85,22 @@ class BacklogIndexTests(unittest.TestCase):
                     else:
                         target.mkdir(parents=True, exist_ok=True)
             self.check_index(copy)
+
+    def test_detects_broken_rows_counts_and_links_even_when_project_backlog_is_empty(self):
+        with tempfile.TemporaryDirectory() as raw:
+            copy = Path(raw).resolve()
             index = copy / "usw/BACKLOG.md"
-            original = index.read_text(encoding="utf-8")
-            row = next((line for line in original.splitlines() if line.startswith("| [AUD-")), None)
-            if row is None:
-                return
-            bare = row.split("[", 1)[1].split("]", 1)[0]
+            card = index.parent / "backlog/AUD-X01.md"
+            card.parent.mkdir(parents=True)
+            content = ("# AUD-X01 — Проверка\n- Статус: backlog\n- Приоритет: P1\n"
+                       "[Источник](../BACKLOG.md#L1)\n")
+            card.write_text(content, encoding="utf-8")
+            bare = card.stem
+            row = f"| [{bare}](backlog/{bare}.md) | — | Проверка |"
+            original = ("открыто **1 карточка** [каталог](backlog/)\n"
+                        f"## P1 — 1 карточка\n{row}\n## P2 — 0 карточек\n## P3 — 0 карточек\n")
+            index.write_text(original, encoding="utf-8")
+            self.check_index(copy)
             for defect in (original.replace(row, ""), original.replace(row, row + "\n" + row),
                            original.replace(row, row + "\n" + row[2:]),
                            original.replace(row, row + "\n|  " + row[2:]),
@@ -101,10 +111,7 @@ class BacklogIndexTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.check_index(copy)
             index.write_text(original, encoding="utf-8")
-            for card in sources(copy):
-                content = card.read_text(encoding="utf-8")
-                if re.search(r"#L\d+", content):
-                    card.write_text(re.sub(r"#L\d+", "#L99999999", content, count=1), encoding="utf-8")
-                    with self.assertRaises(AssertionError):
-                        self.check_index(copy)
-                    break
+            for defect in (content.replace("#L1", "#L99999999"), content.replace("P1", "P2")):
+                card.write_text(defect, encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    self.check_index(copy)
