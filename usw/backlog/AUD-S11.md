@@ -1,9 +1,13 @@
 # AUD-S11 — Путь установки может совпасть с источником и уничтожить его
 
-- Статус: backlog
-- Приоритет: P2
+- Статус: исправлено
+- Приоритет: P1
 - Категория: находка аудита
 - Действие: До очистки отклонять source/target overlap и aliases установки.
 - Условие возврата: следующая правка installer
 - Критерий готовности: совпадение QWEN_HOME с checkout и symlink alias не удаляют исходники.
-- Источник: [Аудит S11](/Users/leonidkim/Documents/projects/usw/usw/reviews/skills-prompts-audit-2026-10-03/SECONDARY_AUDITS.md:112)
+- Источник: [Аудит S11](../reviews/skills-prompts-audit-2026-10-03/SECONDARY_AUDITS.md#L112)
+
+## Выполнение
+
+- 15 декабря 2026 года. Четыре раунда независимого ревью, включая цепочки ссылок на установщик, Unicode-алиасы, будущие назначения и сохранность исходников. На Linux 27 тестов и проверка контракта, дополнительно 20 запусков на macOS. [Проверки](../../openspec/changes/protect-installation-sources/tasks.md).

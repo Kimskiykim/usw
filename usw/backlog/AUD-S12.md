@@ -1,9 +1,13 @@
 # AUD-S12 — Успешный upgrade оставляет снятые с поставки skills
 
-- Статус: backlog
+- Статус: исправлено
 - Приоритет: P2
 - Категория: находка аудита
 - Действие: Добавить usw-brainstorm-solutions и usw-manage-artifacts в известный legacy cleanup.
 - Условие возврата: следующий upgrade installer
 - Критерий готовности: force удаляет оба старых skill, сохраняя посторонние.
-- Источник: [Аудит S12](/Users/leonidkim/Documents/projects/usw/usw/reviews/skills-prompts-audit-2026-10-03/SECONDARY_AUDITS.md:120)
+- Источник: [Аудит S12](../reviews/skills-prompts-audit-2026-10-03/SECONDARY_AUDITS.md#L120)
+
+## Выполнение
+
+- 15 декабря 2026 года. Оба устаревших навыка удаляются при обновлении выбранного профиля. Проверены три профиля, ссылки и сохранность остальных компонентов. Ревью пройдено.

@@ -1,9 +1,13 @@
 # AUD-I20 — Компактный context-pack и ссылки cookbook
 
-- Статус: backlog
+- Статус: исправлено
 - Приоритет: P3
 - Категория: рекомендация
 - Действие: Cookbook: компактный пример context-pack для малой области и исправление отсутствующего якоря selective-superpowers.
 - Условие возврата: следующая правка cookbook
 - Критерий готовности: ссылка разрешается, сокращённый пример сохраняет baseline/freshness/peer-check.
-- Источник: [Аудит и рекомендации](/Users/leonidkim/Documents/projects/usw/usw/reviews/skills-prompts-audit-2026-10-03/REVIEW.md)
+- Источник: [Аудит и рекомендации](../reviews/skills-prompts-audit-2026-10-03/REVIEW.md)
+
+## Выполнение
+
+- 15 декабря 2026 года. В [сборник](../cookbook/context-packs.md) добавлен короткий пример с исходной версией, проверкой актуальности и независимым ревью. Исправлен якорь в README. [Тест](../../tests/test_project_guidance.py) проверяет относительные ссылки и разделы.

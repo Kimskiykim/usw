@@ -1,9 +1,13 @@
 # AUD-E04 — Охват поведения неравномерен
 
-- Статус: backlog
+- Статус: исправлено
 - Приоритет: P2
 - Категория: ограничение проверки
 - Действие: Добавить поведенческие сценарии для resume, changed flow, неопределённого Outcome, Save, fallback, installed examples, ролей, review disagreement, failed checks и OpenSpec integration.
 - Условие возврата: при исправлении соответствующего контракта
 - Критерий готовности: каждый инвариант имеет наблюдаемое evidence, а не только успешную финальную строку.
-- Источник: [Аудит E04](/Users/leonidkim/Documents/projects/usw/usw/reviews/skills-prompts-audit-2026-10-03/REVIEW.md:160)
+- Источник: [Аудит E04](../reviews/skills-prompts-audit-2026-10-03/REVIEW.md#L160)
+
+## Выполнение
+
+- 15 декабря 2026 года. Добавлены проверки восстановления, Save, ролей, отказов, смены flow, схемы OpenSpec, установленных примеров и доступа к данным. Критик повторил ошибочные Show и похожие ID. [Протокол](../../openspec/changes/observe-eval-effects/tasks.md).
