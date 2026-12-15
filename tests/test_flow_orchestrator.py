@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 import stat
 import subprocess
@@ -714,8 +715,8 @@ class TextFlowRunnerTests(unittest.TestCase):
             project, shared = self.project(directory)
             local = project / ".usw/flows"
             local.mkdir(parents=True)
-            (local / "review.md").write_text("local\n", encoding="utf-8")
-            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            (local / "review.md").write_text("local\n", encoding="utf-8", newline="\n")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8", newline="\n")
             for value in ("  Привет, мир  ", "--experimental-structured", "--origin=local", "--origin", "--orig", "--"):
                 with self.subTest(value=value):
                     result = subprocess.run(
@@ -733,8 +734,8 @@ class TextFlowRunnerTests(unittest.TestCase):
             project, shared = self.project(directory)
             local = project / ".usw/flows"
             local.mkdir(parents=True)
-            (local / "review.md").write_text("local\n", encoding="utf-8")
-            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            (local / "review.md").write_text("local\n", encoding="utf-8", newline="\n")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8", newline="\n")
             positionals = [str(project), str(shared), "review"]
             variants = (
                 ("local", ["resolve", *positionals]),
@@ -759,8 +760,8 @@ class TextFlowRunnerTests(unittest.TestCase):
             project, shared = self.project(directory)
             local = project / ".usw/flows"
             local.mkdir(parents=True)
-            (local / "review.md").write_text("local\n", encoding="utf-8")
-            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            (local / "review.md").write_text("local\n", encoding="utf-8", newline="\n")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8", newline="\n")
             for origin in ("local", "shared"):
                 for selector in (("--origin", origin), ("--origin=" + origin,)):
                     for before in (True, False):
@@ -778,7 +779,7 @@ class TextFlowRunnerTests(unittest.TestCase):
     def test_cli_rejects_invalid_options_before_resolving_or_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             project, shared = self.project(directory)
-            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8", newline="\n")
             before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
             commands = {
                 "resolve": [str(project), str(shared), "review", "input"],
@@ -812,7 +813,7 @@ class TextFlowRunnerTests(unittest.TestCase):
     def test_cli_error_priority_and_empty_input(self):
         with tempfile.TemporaryDirectory() as directory:
             project, shared = self.project(directory)
-            (shared / "review.md").write_text("shared\n", encoding="utf-8")
+            (shared / "review.md").write_text("shared\n", encoding="utf-8", newline="\n")
             base = ["resolve", str(project), str(shared), "review"]
             cases = [
                 ([*base, "--experimental-structured", "--origin", "local", "--origin", "shared", "input"], "structured_runtime_removed"),
@@ -843,6 +844,49 @@ class TextFlowRunnerTests(unittest.TestCase):
                         write.assert_not_called()
                         self.assertEqual(0, sys.stdin.tell())
             self.assertEqual(before, {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()})
+
+    def test_config_resolution_and_authoring_share_one_validated_root(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project, old = self.project(raw)
+            shared = project / "team flows"
+            local = project / ".usw/flows"
+            local.mkdir(parents=True)
+            (shared / "review").mkdir(parents=True)
+            (old / "review.md").write_bytes(b"old")
+            (shared / "review/FLOW.md").write_bytes(b"configured")
+            (local / "review.md").write_bytes(b"local")
+            config = project / "usw.yaml"
+            config.write_text('schema_version: 1\n"handoff": false\nflows:\n  root: "team flows"\n', encoding="utf-8")
+            def invoke(command, *args, error=None):
+                result = subprocess.run([sys.executable, SCRIPT, command, project, *args], capture_output=True)
+                self.assertEqual(2 if error else 0, result.returncode, result.stderr)
+                if error:
+                    self.assertEqual(error, json.loads(result.stderr)["error"])
+                    return
+                return json.loads(result.stdout)
+            def snapshot():
+                return {p: p.read_bytes() if p.is_file() else None for p in project.rglob("*")}
+            before = snapshot()
+            settings = invoke("config")
+            self.assertEqual(shared.resolve(), Path(settings["shared_root"]))
+            self.assertIs(False, settings["handoff"])
+            plan = invoke("prepare-write", "review")
+            for command, args in (("resolve", ("--", "task")), ("inspect", ())):
+                invoke(command, old, "review", *args, error="shared_root_mismatch")
+                report = invoke(command, shared, "review", "--origin", "shared", *args)
+                self.assertEqual("configured", report["markdown"])
+                self.assertEqual(plan["path"], report["path"])
+                self.assertIs(False, report["handoff"])
+                self.assertEqual("local", invoke(command, shared, "review", *args)["markdown"])
+            self.assertEqual(before, snapshot())
+            (shared / "review.md").write_bytes(b"ambiguous")
+            invoke("inspect", shared, "review", "--origin", "shared", error="ambiguous_flow_layout")
+            for body, error in ((b"schema_version: 2", "unsupported_schema_version"),
+                                (b"schema_version: 1\nhandoff: 0", "invalid_config")):
+                config.write_bytes(body)
+                for command, args in (("config", ()), ("resolve", (shared, "review", "task")),
+                                      ("inspect", (shared, "review")), ("prepare-write", ("review",))):
+                    invoke(command, *args, error=error)
 
     def test_cli_inspect_returns_exact_markdown_without_execution_input(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1245,9 +1289,8 @@ class TextFlowRunnerTests(unittest.TestCase):
                     "review",
                     plan["write_token"],
                 ],
-                input="written through stdin\n",
+                input=b"written through stdin\n",
                 capture_output=True,
-                text=True,
                 check=False,
             )
             self.assertEqual(0, written.returncode, written.stderr)
@@ -1264,9 +1307,8 @@ class TextFlowRunnerTests(unittest.TestCase):
                     "review",
                     plan["write_token"],
                 ],
-                input="must not replace\n",
+                input=b"must not replace\n",
                 capture_output=True,
-                text=True,
                 check=False,
             )
             self.assertEqual(2, stale.returncode)
@@ -1288,9 +1330,10 @@ class TextFlowRunnerTests(unittest.TestCase):
             original = backend.write_exclusive
 
             def race(directory_handle, name, content, mode):
-                original(directory_handle, name, content, mode)
+                created = original(directory_handle, name, content, mode)
                 if name.startswith(".review.md."):
                     target.write_text("raced\n", encoding="utf-8", newline="\n")
+                return created
 
             with mock.patch.object(backend, "write_exclusive", race):
                 with self.assertRaisesRegex(
@@ -1350,6 +1393,42 @@ class TextFlowRunnerTests(unittest.TestCase):
             )
 
 
+def competing_write(project, token, content, pathname, pipe):
+    if pathname:
+        RUNNER.SAFE_ACCESS.supports_descriptor_relative_access = lambda: False
+    probe = RUNNER.SAFE_ACCESS.open_safe_directory(project)
+    backend = type(probe)
+    probe.close()
+    replace, mkdir = backend.replace, backend.make_directory
+    notified = False
+
+    def pause(handle, source, target):
+        if content == "first":
+            pipe.send("staged")
+            if not pipe.poll(15) or pipe.recv() != "publish":
+                raise RuntimeError("parent did not release publication")
+        replace(handle, source, target)
+
+    def observe(handle, name, mode):
+        nonlocal notified
+        try:
+            mkdir(handle, name, mode)
+        except FileExistsError:
+            if not notified:
+                pipe.send("waiting")
+                notified = True
+            raise
+
+    try:
+        with mock.patch.object(backend, "replace", pause), mock.patch.object(backend, "make_directory", observe):
+            written = RUNNER.write_prepared_flow(project, "review", token, content)
+            pipe.send(written.markdown)
+    except RUNNER.FlowError as error:
+        pipe.send(error.code)
+    finally:
+        pipe.close()
+
+
 class FlowWriteReviewTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1360,7 +1439,7 @@ class FlowWriteReviewTests(unittest.TestCase):
     def cli(self, command, *arguments, content=None):
         return subprocess.run(
             [sys.executable, str(SCRIPT), command, str(self.project), "review", *arguments],
-            input=content, capture_output=True, text=True, check=False,
+            input=content, capture_output=True, encoding="utf-8", check=False,
         )
 
     def backend(self, pathname):
@@ -1369,6 +1448,26 @@ class FlowWriteReviewTests(unittest.TestCase):
             RUNNER.SAFE_ACCESS, "supports_descriptor_relative_access",
             return_value=native and not pathname,
         )
+
+    def test_flow_json_in_restricted_output_encoding(self):
+        for encoding in ("ascii", "cp1252"):
+            with self.subTest(encoding=encoding), tempfile.TemporaryDirectory(prefix="путь") as raw:
+                project = Path(raw).resolve()
+                plan = RUNNER.prepare_flow_write(project, "review")
+                text = "Проверка 🔍\r\n"
+                def invoke(*args, content=None):
+                    return subprocess.run([sys.executable, SCRIPT, *args], input=content, capture_output=True,
+                                          env=dict(os.environ, PYTHONIOENCODING=encoding))
+                result = invoke("write", project, "review", plan.write_token, content=text.encode())
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(text, json.loads(result.stdout)["markdown"])
+                self.assertEqual(text.encode(), plan.path.read_bytes())
+                result = invoke("inspect", project, plan.flow_root, "review")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(text, json.loads(result.stdout)["markdown"])
+                result = invoke("inspect", project, plan.flow_root, "нет")
+                self.assertEqual(2, result.returncode)
+                self.assertEqual("invalid_flow_name", json.loads(result.stderr)["error"])
 
     def test_missing_roots_are_prepared_without_writes_then_created(self):
         for origin, relative in (("shared", "usw/flows"),
@@ -1474,16 +1573,14 @@ class FlowWriteReviewTests(unittest.TestCase):
                         root.mkdir(parents=True)
                     before = set(project.rglob("*"))
                     plan = RUNNER.prepare_flow_write(project, "review")
-                    probe = RUNNER.SAFE_ACCESS.open_safe_directory(project)
-                    backend = type(probe)
-                    probe.close()
-                    original = backend.write_exclusive
+                    sync = os.fsync
 
-                    def fail_after_staging(handle, name, content, mode):
-                        original(handle, name, content, mode)
-                        raise OSError("staging failed")
+                    def fail_after_staging(fd):
+                        sync(fd)
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            raise OSError("staging failed")
 
-                    with mock.patch.object(backend, "write_exclusive", fail_after_staging):
+                    with mock.patch.object(os, "fsync", fail_after_staging):
                         with self.assertRaisesRegex(RUNNER.FlowError, "unsafe_flow_file"):
                             RUNNER.write_prepared_flow(project, "review", plan.write_token, "New.\n")
                     self.assertEqual(before, set(project.rglob("*")))
@@ -1632,6 +1729,34 @@ class FlowWriteReviewTests(unittest.TestCase):
                 self.assertIs(True, report["written"])
                 self.assertTrue(target.is_file())
 
+    @unittest.skipIf(os.name == "nt", "renaming an open regular file requires POSIX semantics")
+    def test_replaced_temporary_is_neither_published_nor_removed(self):
+        for pathname in (False, True):
+            for failure in ("sync", "changed", "none"):
+                with self.subTest(pathname=pathname, failure=failure), tempfile.TemporaryDirectory() as raw, self.backend(pathname):
+                    project = Path(raw).resolve()
+                    root = project / "usw/flows"
+                    root.mkdir(parents=True)
+                    target = root / "review.md"
+                    target.write_bytes(b"old")
+                    token = RUNNER.prepare_flow_write(project, "review").write_token
+                    sync = os.fsync
+                    def replace(fd):
+                        sync(fd)
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            temp, = root.glob(".*.tmp")
+                            temp.rename(root / "saved")
+                            temp.write_bytes(b"foreign")
+                            if failure == "sync":
+                                raise OSError("failed after sync")
+                            if failure == "changed":
+                                target.write_bytes(b"changed")
+                    with mock.patch.object(os, "fsync", replace), self.assertRaises(RUNNER.FlowError) as caught:
+                        RUNNER.write_prepared_flow(project, "review", token, "edit")
+                    self.assertEqual([b"foreign"], [p.read_bytes() for p in root.glob(".*.tmp")])
+                    self.assertEqual(b"changed" if failure == "changed" else b"old", target.read_bytes())
+                    self.assertFalse(caught.exception.written)
+
     def test_staging_collision_does_not_delete_existing_file(self):
         self.root.mkdir(parents=True)
         target = self.root / "review.md"
@@ -1644,6 +1769,169 @@ class FlowWriteReviewTests(unittest.TestCase):
                 RUNNER.write_prepared_flow(self.project, "review", plan.write_token, "New.\n")
         self.assertEqual("Not ours.\n", collision.read_text(encoding="utf-8"))
         self.assertEqual("Old.\n", target.read_text(encoding="utf-8"))
+
+    def test_reservation_check_failure_allows_retry(self):
+        self.root.mkdir(parents=True)
+        plan = RUNNER.prepare_flow_write(self.project, "review")
+        probe = RUNNER.SAFE_ACCESS.open_safe_directory(self.project)
+        backend = type(probe)
+        probe.close()
+        original = backend.entry_info
+        failed = False
+        def fail_once(directory, name):
+            nonlocal failed
+            if name.endswith(".lock") and not failed:
+                failed = True
+                raise PermissionError("reservation unavailable")
+            return original(directory, name)
+        with mock.patch.object(backend, "entry_info", fail_once), self.assertRaises(RUNNER.FlowError):
+            RUNNER.write_prepared_flow(self.project, "review", plan.write_token, "edit")
+        self.assertTrue(failed)
+        self.assertEqual([], list(self.root.iterdir()))
+        RUNNER.write_prepared_flow(self.project, "review", plan.write_token, "retry")
+
+    def test_same_token_competing_processes_serialize_through_publication(self):
+        ctx = multiprocessing.get_context("spawn")
+        for pathname in (False, True):
+            for path in ("review.md", "review/FLOW.md"):
+                with self.subTest(pathname=pathname, path=path), tempfile.TemporaryDirectory() as raw, self.backend(pathname):
+                    project = Path(raw).resolve()
+                    root = project / "usw/flows"
+                    target = root / path
+                    target.parent.mkdir(parents=True)
+                    target.write_bytes(b"old")
+                    token = RUNNER.prepare_flow_write(project, "review").write_token
+                    children = []
+
+                    def start(content):
+                        pipe, child = ctx.Pipe()
+                        worker = ctx.Process(target=competing_write, args=(project, token, content, pathname, child))
+                        worker.start()
+                        child.close()
+                        children.append((worker, pipe))
+                        return pipe
+
+                    def receive(pipe):
+                        self.assertTrue(pipe.poll(15), "writer did not reach checkpoint")
+                        return pipe.recv()
+
+                    first = start("first")
+                    try:
+                        self.assertEqual("staged", receive(first))
+                        second = start("second")
+                        event = receive(second)
+                        other = RUNNER.prepare_flow_write(project, "other")
+                        RUNNER.write_prepared_flow(project, "other", other.write_token, "independent")
+                        self.assertEqual(b"independent", other.path.read_bytes())
+                        first.send("publish")
+                        self.assertEqual("first", receive(first))
+                        self.assertEqual("stale_flow_target", receive(second) if event == "waiting" else event)
+                        self.assertEqual(b"first", target.read_bytes())
+                        self.assertFalse(list(root.glob(".*.lock")))
+                    finally:
+                        for worker, pipe in children:
+                            pipe.close()
+                            worker.join(15)
+                            if worker.is_alive():
+                                worker.terminate()
+                                worker.join()
+                            self.assertEqual(0, worker.exitcode)
+
+    def test_effective_shared_root_rechecked_after_staging(self):
+        for pathname in (False, True):
+            for changed in (False, True):
+                with self.subTest(pathname=pathname, changed=changed), tempfile.TemporaryDirectory() as raw, self.backend(pathname):
+                    project = Path(raw).resolve()
+                    target = project / "custom/review.md"
+                    target.parent.mkdir()
+                    target.write_bytes(b"old")
+                    config = project / "usw.yaml"
+                    config.write_bytes(b"schema_version: 1\nflows:\n  root: custom\n")
+                    plan = RUNNER.prepare_flow_write(project, "review")
+                    probe = RUNNER.SAFE_ACCESS.open_safe_directory(project)
+                    backend = type(probe)
+                    probe.close()
+                    original = backend.write_exclusive
+
+                    def update(handle, name, content, mode):
+                        created = original(handle, name, content, mode)
+                        root = "other" if changed else "./custom # unchanged"
+                        config.write_text(f"schema_version: 1\nflows:\n  root: {root}\n", encoding="utf-8")
+                        return created
+
+                    with mock.patch.object(backend, "write_exclusive", update):
+                        error = self.assertRaisesRegex(RUNNER.FlowError, "stale_flow_target")
+                        with error if changed else nullcontext():
+                            RUNNER.write_prepared_flow(project, "review", plan.write_token, "edit")
+                    self.assertEqual(b"old" if changed else b"edit", target.read_bytes())
+                    self.assertEqual([target], list(target.parent.iterdir()))
+                    self.assertFalse((project / "other").exists())
+
+    def test_directory_replaced_by_another_real_directory_during_staging(self):
+        for pathname in (False, True):
+            for layout in ("flat", "package", "new"):
+                with self.subTest(pathname=pathname, layout=layout), tempfile.TemporaryDirectory() as raw, self.backend(pathname):
+                    project = Path(raw).resolve()
+                    root = project / "usw/flows"
+                    parent = root if layout == "flat" else root / "review"
+                    target = parent / ("review.md" if layout == "flat" else "FLOW.md")
+                    root.mkdir(parents=True)
+                    if layout != "new":
+                        parent.mkdir(exist_ok=True)
+                        target.write_bytes(b"old")
+                    moved = project / "moved"
+                    plan = RUNNER.prepare_flow_write(project, "review")
+                    probe = RUNNER.SAFE_ACCESS.open_safe_directory(project)
+                    backend = type(probe)
+                    probe.close()
+                    original = backend.write_exclusive
+
+                    def swap(handle, name, content, mode):
+                        created = original(handle, name, content, mode)
+                        parent.rename(moved)
+                        parent.mkdir()
+                        if layout != "new":
+                            target.write_bytes(b"old")
+                            (parent / name).write_bytes(b"foreign")
+                        return created
+
+                    with mock.patch.object(backend, "write_exclusive", swap):
+                        with self.assertRaisesRegex(RUNNER.FlowError, "stale_flow_target"):
+                            RUNNER.write_prepared_flow(project, "review", plan.write_token, "edit")
+                    if layout == "new":
+                        self.assertEqual([], list(parent.iterdir()))
+                        self.assertFalse((moved / target.name).exists())
+                    else:
+                        self.assertEqual(b"old", (moved / target.name).read_bytes())
+                        self.assertEqual(b"old", target.read_bytes())
+                        self.assertEqual([b"foreign"], [p.read_bytes() for p in parent.glob(".*.tmp")])
+
+    def test_root_swap_preserving_package_stops_before_publication(self):
+        for pathname in (False, True):
+            with self.subTest(pathname=pathname), tempfile.TemporaryDirectory() as raw, self.backend(pathname):
+                project = Path(raw).resolve()
+                root = project / "usw/flows"
+                package = root / "review"
+                package.mkdir(parents=True)
+                target = package / "FLOW.md"
+                target.write_bytes(b"old")
+                moved = project / "moved"
+                token = RUNNER.prepare_flow_write(project, "review").write_token
+                probe = RUNNER.SAFE_ACCESS.open_safe_directory(project)
+                backend = type(probe)
+                probe.close()
+                original = backend.write_exclusive
+                def swap(handle, name, content, mode):
+                    created = original(handle, name, content, mode)
+                    root.rename(moved)
+                    root.mkdir()
+                    (moved / "review").rename(package)
+                    (moved / "review").mkdir()
+                    return created
+                with mock.patch.object(backend, "write_exclusive", swap):
+                    with self.assertRaisesRegex(RUNNER.FlowError, "stale_flow_target"):
+                        RUNNER.write_prepared_flow(project, "review", token, "edit")
+                self.assertEqual(b"old", target.read_bytes())
 
     def test_root_and_package_swaps_during_staging_do_not_touch_foreign_files(self):
         for pathname in (False, True):
@@ -1670,9 +1958,10 @@ class FlowWriteReviewTests(unittest.TestCase):
                     original = backend.write_exclusive
 
                     def swap(handle, name, content, mode):
-                        original(handle, name, content, mode)
+                        created = original(handle, name, content, mode)
                         swapped.rename(moved)
                         os.symlink(outside, swapped, target_is_directory=True)
+                        return created
 
                     with mock.patch.object(backend, "write_exclusive", swap), mock.patch.object(RUNNER.secrets, "token_hex", return_value="a" * 24):
                         with self.assertRaisesRegex(RUNNER.FlowError, "unsafe_flow_root"):
