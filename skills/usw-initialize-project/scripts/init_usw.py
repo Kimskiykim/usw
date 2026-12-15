@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
 import os
+import re
 import stat
 import sys
-from pathlib import Path, PurePosixPath
+import unicodedata
+from contextlib import ExitStack, closing, contextmanager
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
 
@@ -26,6 +31,20 @@ FLOW_EXAMPLE_PATHS = (
     "refine-intent.md",
 )
 FLOW_EXAMPLE_README = "README.md"
+
+
+def _load_safe_access():
+    """Share the packaged module with the runner and handoff helper."""
+    name = "usw_safe_access"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("safe_access.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+SAFE_ACCESS = _load_safe_access()
 
 
 class ConfigError(OSError):
@@ -71,25 +90,22 @@ def render_default_config() -> str:
     return read_template("usw.yaml")
 
 
-def _strip_inline_comment(value: str) -> str:
-    """Remove YAML comments, retaining hashes inside a quoted or plain scalar."""
-    quote = value[0] if value.startswith(("'", '"')) else None
-    index = 1 if quote else 0
-    while index < len(value):
-        char = value[index]
-        if quote:
-            if quote == '"' and char == "\\":
-                index += 2
-                continue
-            if char == quote:
-                if quote == "'" and value[index:index + 2] == "''":
-                    index += 2
-                    continue
-                quote = None
-        elif char == "#" and (index == 0 or value[index - 1].isspace()):
-            return value[:index].rstrip()
-        index += 1
-    return value
+def _quoted_token(text: str, line: int) -> tuple[str, str]:
+    """Decode one quoted key or value and return the unconsumed suffix."""
+    error = ConfigError("invalid_config", f"invalid quoted string at line {line}")
+    if text.startswith("'"):
+        match = re.match(r"'((?:[^']|'')*)'", text)
+        if not match:
+            raise error
+        token, end = match[1].replace("''", "'"), match.end()
+    else:
+        try:
+            token, end = json.JSONDecoder().raw_decode(text)
+        except json.JSONDecodeError as cause:
+            raise error from cause
+    if re.search(r"[\x00-\x1f\ud800-\udfff]", token):
+        raise error
+    return token, text[end:]
 
 
 def _parse_yaml_mapping(content: str) -> dict[str, object]:
@@ -97,7 +113,10 @@ def _parse_yaml_mapping(content: str) -> dict[str, object]:
     root: dict[str, object] = {}
     stack: list[tuple[int, dict[str, object]]] = [(-1, root)]
     scalar_indent: int | None = None
-    for line_number, source_line in enumerate(content.splitlines(), start=1):
+    lines = re.split(r"\r\n?|\n", content.removeprefix("\ufeff"))
+    for line_number, source_line in enumerate(lines, start=1):
+        if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff]", source_line):
+            raise ConfigError("invalid_config", f"unsupported character at line {line_number}")
         stripped = source_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -107,10 +126,17 @@ def _parse_yaml_mapping(content: str) -> dict[str, object]:
         if scalar_indent is not None and indent > scalar_indent:
             raise ConfigError("invalid_config", f"nested value below scalar at line {line_number}")
         scalar_indent = None
-        if ":" not in stripped:
+        if stripped.startswith(("'", '"')):
+            key, suffix = _quoted_token(stripped, line_number)
+            suffix = suffix.lstrip()
+            separator, raw_value = suffix[:1], suffix[1:]
+        else:
+            key, separator, raw_value = stripped.partition(":")
+            key = key.strip()
+            if key.startswith(("!", "&", "*", "?")):
+                raise ConfigError("invalid_config", f"unsupported key at line {line_number}")
+        if separator != ":":
             raise ConfigError("invalid_config", f"expected mapping at line {line_number}")
-        key, raw_value = stripped.split(":", 1)
-        key = key.strip()
         if not key:
             raise ConfigError("invalid_config", f"empty key at line {line_number}")
         while stack[-1][0] >= indent:
@@ -118,25 +144,33 @@ def _parse_yaml_mapping(content: str) -> dict[str, object]:
         parent = stack[-1][1]
         if key in parent:
             raise ConfigError("invalid_config", f"duplicate key {key!r} at line {line_number}")
-        value = _strip_inline_comment(raw_value.strip())
+        value = raw_value.strip()
+        if value.startswith(("!", "&", "*")):
+            raise ConfigError("invalid_config", f"unsupported value at line {line_number}")
+        if value.startswith(("'", '"')):
+            token, suffix = _quoted_token(value, line_number)
+            if suffix and not re.match(r"[ \t]+#", suffix):
+                raise ConfigError("invalid_config", f"text after quoted value at line {line_number}")
+            parent[key] = token
+            scalar_indent = indent
+            continue
+        value = re.split(r"(?<!\S)#", value, maxsplit=1)[0].rstrip()
         if not value:
             child: dict[str, object] = {}
             parent[key] = child
             stack.append((indent, child))
             continue
-        quoted = value.startswith(("'", '"')) and value.endswith(value[0])
-        if not quoted and value.startswith(("|", ">")):
+        if value.startswith(("|", ">")):
             raise ConfigError("invalid_config", f"block scalar is not supported at line {line_number}")
-        if quoted:
-            value = value[1:-1]
-        if quoted:
-            scalar: object = value
-        elif value == "true":
-            scalar = True
+        if value == "true":
+            scalar: object = True
         elif value == "false":
             scalar = False
         else:
-            scalar = int(value) if value.isdecimal() else value
+            try:
+                scalar = int(value) if value.isdecimal() else value
+            except ValueError as error:
+                raise ConfigError("invalid_config", f"invalid number at line {line_number}") from error
         parent[key] = scalar
         scalar_indent = indent
     return root
@@ -188,30 +222,76 @@ def parse_config(content: str) -> WorkspaceConfig:
 
 
 def _root_parts(value: str, name: str) -> tuple[str, ...]:
-    normalized = value.replace("\\", "/")
-    path = PurePosixPath(normalized)
-    if not value or path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+    # Both separators are supported. Joining a single component must never reset the drive.
+    path = PureWindowsPath(value)
+    if not value or path.anchor or any(
+        part == ".." or PureWindowsPath(part).drive for part in path.parts
+    ):
         raise ConfigError("invalid_root", f"{name}.root must be a safe project-relative path: {value!r}")
     return path.parts
 
 
-def _paths_overlap(first: tuple[str, ...], second: tuple[str, ...]) -> bool:
-    shortest = min(len(first), len(second))
-    return first[:shortest] == second[:shortest]
+def _ignores_case(project_root: Path) -> bool:
+    """Probe an existing name without creating a test file."""
+    probe = project_root / CONFIG_FILE_NAME
+    try:
+        original = os.lstat(probe)
+    except FileNotFoundError:
+        probe = project_root
+        original = os.lstat(probe)
+    if probe.name.swapcase() == probe.name:
+        return True  # No cased name to probe. Treat possible collisions as conflicts.
+    try:
+        alternate = os.lstat(probe.with_name(probe.name.swapcase()))
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(original, alternate)
 
 
-def _validate_no_symlink_components(project_root: Path, parts: tuple[str, ...], name: str) -> None:
+class _RootLocation(NamedTuple):
+    directories: tuple[tuple[int, int], ...]
+    missing: tuple[str, ...]
+
+    def contains(self, other: _RootLocation) -> bool:
+        """Include equality, even if an existing directory has another name."""
+        if not self.missing:
+            return self.directories[-1] in other.directories
+        return (
+            self.directories[-1] == other.directories[-1]
+            and self.missing == other.missing[:len(self.missing)]
+        )
+
+
+def _is_link(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
+def _root_location(
+    project_root: Path, parts: tuple[str, ...], ignore_case: bool, name: str | None = None,
+) -> _RootLocation:
+    """Compare existing directories by identity and future children by name."""
     current = project_root
-    for part in parts:
+    root = os.lstat(current)
+    directories = [(root.st_dev, root.st_ino)]
+    for index, part in enumerate(parts):
         current /= part
         try:
-            mode = os.lstat(current).st_mode
+            info = os.lstat(current)
         except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(mode):
-            raise ConfigError("symlinked_root", f"{name}.root traverses symbolic link: {current}")
-        if not stat.S_ISDIR(mode):
+            missing = parts[index:]
+            if sys.platform == "darwin":
+                missing = tuple(unicodedata.normalize("NFC", item) for item in missing)
+            if ignore_case:
+                missing = tuple(item.casefold() for item in missing)
+            return _RootLocation(tuple(directories), missing)
+        if name and _is_link(info):
+            raise ConfigError("symlinked_root", f"{name}.root traverses symbolic link or reparse point: {current}")
+        if name and not stat.S_ISDIR(info.st_mode):
             raise ConfigError("invalid_root", f"{name}.root traverses non-directory: {current}")
+        directories.append((info.st_dev, info.st_ino))
+    return _RootLocation(tuple(directories), ())
 
 
 def validate_config(project_root: Path, config: WorkspaceConfig) -> WorkspaceConfig:
@@ -221,38 +301,31 @@ def validate_config(project_root: Path, config: WorkspaceConfig) -> WorkspaceCon
         name: _root_parts(value, name)
         for name, value in config.managed_roots.items()
     }
-    reserved = {"git": (".git",), "local": (".usw",)}
-    for name, parts in parsed.items():
-        _validate_no_symlink_components(project_root, parts, name)
-        for reserved_name, reserved_parts in reserved.items():
-            if _paths_overlap(parts, reserved_parts):
+    ignore_case = _ignores_case(project_root)
+    reserved = {
+        area: _root_location(project_root, (area,), ignore_case)
+        for area in (".git", ".usw")
+    }
+    roots = {
+        name: _root_location(project_root, parts, ignore_case, name)
+        for name, parts in parsed.items()
+    }
+    for name, location in roots.items():
+        for area, protected in reserved.items():
+            if protected.contains(location) or location.contains(protected):
                 raise ConfigError(
                     "conflicting_roots",
-                    f"{name}.root overlaps reserved {reserved_name} area",
+                    f"{name}.root overlaps reserved {area} area",
                 )
 
-    specialized_names = ("flows", "reviews")
-    for index, first_name in enumerate(specialized_names):
-        for second_name in specialized_names[index + 1 :]:
-            if _paths_overlap(parsed[first_name], parsed[second_name]):
+    # Only artifacts.root may contain another root. Equality conflicts either way.
+    for name in ("flows", "reviews"):
+        for other, location in roots.items():
+            if name != other and roots[name].contains(location):
                 raise ConfigError(
                     "conflicting_roots",
-                    f"{first_name}.root overlaps {second_name}.root",
+                    f"{name}.root overlaps {other}.root",
                 )
-
-    for specialized_name in specialized_names:
-        if not _paths_overlap(parsed["artifacts"], parsed[specialized_name]):
-            continue
-        allowed = (
-            len(parsed[specialized_name]) > len(parsed["artifacts"])
-            and parsed[specialized_name][: len(parsed["artifacts"])]
-            == parsed["artifacts"]
-        )
-        if not allowed:
-            raise ConfigError(
-                "conflicting_roots",
-                f"artifacts.root overlaps {specialized_name}.root",
-            )
     return config._replace(
         artifact_root="/".join(parsed["artifacts"]),
         flow_root="/".join(parsed["flows"]),
@@ -262,11 +335,15 @@ def validate_config(project_root: Path, config: WorkspaceConfig) -> WorkspaceCon
 
 def load_config(project_root: Path) -> WorkspaceConfig:
     """Load and validate usw.yaml, or resolve standalone defaults when absent."""
-    config_path = project_root / CONFIG_FILE_NAME
-    if _existing_path_kind(config_path) is None:
-        config = default_config()
-    else:
-        config = parse_config(config_path.read_text(encoding="utf-8"))
+    with closing(SAFE_ACCESS.open_safe_directory(project_root)) as root:
+        if _existing_path_kind(root, CONFIG_FILE_NAME, "file"):
+            try:
+                content = root.read_text(CONFIG_FILE_NAME)
+            except UnicodeDecodeError as error:
+                raise ConfigError("invalid_config", "usw.yaml must be valid UTF-8") from error
+            config = parse_config(content.replace("\r\n", "\n").replace("\r", "\n"))
+        else:
+            config = default_config()
     return validate_config(project_root, config)
 
 
@@ -289,102 +366,73 @@ def _relative_to_project(project_root: Path, path: Path) -> tuple[str, ...]:
         relative = path.relative_to(project_root)
     except ValueError as error:
         raise OSError(f"USW path escapes the project root: {path}") from error
-    if not relative.parts:
-        raise OSError("USW path must not be the project root")
+    if not relative.parts or ".." in relative.parts:
+        raise OSError(f"USW path must be inside the project root: {path}")
     return relative.parts
 
 
-def _require_real_directory(path: Path) -> None:
-    """Reject symlinks and non-directory path components."""
+def _existing_path_kind(directory, name: str, expected: str) -> str | None:
+    """Reject links and unexpected types before using an existing entry."""
     try:
-        path_stat = os.lstat(path)
-    except FileNotFoundError:
-        raise
-    if stat.S_ISLNK(path_stat.st_mode):
-        raise OSError(f"USW refuses symbolic links inside the project: {path}")
-    if not stat.S_ISDIR(path_stat.st_mode):
-        raise NotADirectoryError(f"Project path is not a directory: {path}")
-
-
-def _ensure_real_parent_directories(project_root: Path, path: Path) -> None:
-    """Create missing parents while refusing to traverse symbolic links."""
-    current = project_root
-    for component in _relative_to_project(project_root, path)[:-1]:
-        current = current / component
-        try:
-            _require_real_directory(current)
-        except FileNotFoundError:
-            try:
-                current.mkdir()
-            except FileExistsError:
-                pass
-            _require_real_directory(current)
-
-
-def _existing_path_kind(path: Path) -> str | None:
-    """Classify an existing path without following a symbolic link."""
-    try:
-        path_stat = os.lstat(path)
+        info = directory.entry_info(name)
     except FileNotFoundError:
         return None
-    if stat.S_ISLNK(path_stat.st_mode):
-        raise OSError(f"USW refuses symbolic links inside the project: {path}")
-    if stat.S_ISDIR(path_stat.st_mode):
+    path = directory.path / name
+    if _is_link(info):
+        raise OSError(f"USW refuses symbolic links and reparse points inside the project: {path}")
+    if stat.S_ISDIR(info.st_mode):
+        if expected != "directory":
+            raise IsADirectoryError(f"Project path is a directory, not a file: {path}")
         return "directory"
-    if stat.S_ISREG(path_stat.st_mode):
+    if stat.S_ISREG(info.st_mode):
+        if expected != "file":
+            raise NotADirectoryError(f"Project path is not a directory: {path}")
         return "file"
     raise OSError(f"Unsupported project filesystem object: {path}")
 
 
-def create_file(project_root: Path, path: Path, content: str) -> bool:
-    """Safely create a project-local file without following symbolic links."""
-    _ensure_real_parent_directories(project_root, path)
-    existing_kind = _existing_path_kind(path)
-    if existing_kind == "file":
+def _create_if_missing(directory, name: str, content: str | None = None, *, project_root: Path) -> bool:
+    expected = "directory" if content is None else "file"
+    if _existing_path_kind(directory, name, expected):
         return False
-    if existing_kind == "directory":
-        raise IsADirectoryError(f"Project path is a directory, not a file: {path}")
-
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with _managed_parent(project_root, directory.path / name, create=False) as current:
+        if not os.path.samestat(directory.identity, current.identity):
+            raise OSError(f"USW parent directory changed: {directory.path}")
     try:
-        descriptor = os.open(path, flags, 0o600)
+        if content is None:
+            directory.make_directory(name, 0o777)
+        else:
+            directory.write_exclusive(name, content, 0o600)
     except FileExistsError:
-        existing_kind = _existing_path_kind(path)
-        if existing_kind == "file":
+        if _existing_path_kind(directory, name, expected):
             return False
-        if existing_kind == "directory":
-            raise IsADirectoryError(f"Project path is a directory, not a file: {path}")
-        raise
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-    except BaseException:
-        try:
-            path.unlink()
-        except OSError:
-            pass
         raise
     return True
+
+
+@contextmanager
+def _managed_parent(project_root: Path, path: Path, *, create: bool):
+    """Keep the checked parent open across the final entry check and creation."""
+    parts = _relative_to_project(project_root, path)
+    with ExitStack() as stack:
+        parent = stack.enter_context(closing(SAFE_ACCESS.open_safe_directory(project_root)))
+        for component in parts[:-1]:
+            if create:
+                _create_if_missing(parent, component, project_root=project_root)
+            parent = stack.enter_context(closing(parent.child_directory(component)))
+        yield parent
+
+
+def create_file(project_root: Path, path: Path, content: str) -> bool:
+    """Safely create a project-local file without following symbolic links."""
+    with _managed_parent(project_root, path, create=True) as parent:
+        return _create_if_missing(parent, path.name, content, project_root=project_root)
 
 
 def create_directory(project_root: Path, path: Path) -> bool:
     """Safely create a project-local directory without following symbolic links."""
-    _ensure_real_parent_directories(project_root, path)
-    existing_kind = _existing_path_kind(path)
-    if existing_kind == "directory":
-        return False
-    if existing_kind == "file":
-        raise NotADirectoryError(f"Project path is not a directory: {path}")
-    try:
-        path.mkdir()
-    except FileExistsError:
-        existing_kind = _existing_path_kind(path)
-        if existing_kind == "directory":
-            return False
-        if existing_kind == "file":
-            raise NotADirectoryError(f"Project path is not a directory: {path}")
-        raise
-    return True
+    with _managed_parent(project_root, path, create=True) as parent:
+        return _create_if_missing(parent, path.name, project_root=project_root)
 
 
 def read_template(relative_path: str) -> str:
@@ -414,19 +462,12 @@ def validate_workspace_paths(project_root: Path, config: WorkspaceConfig) -> Non
         (f"{config.flow_root}/examples/{FLOW_EXAMPLE_README}", "file")
     )
     for rendered_path, expected_kind in expected_paths:
-        parts = Path(rendered_path).parts
-        current = project_root
-        for index, component in enumerate(parts):
-            current = current / component
-            current_kind = _existing_path_kind(current)
-            if current_kind is None:
-                break
-            is_leaf = index == len(parts) - 1
-            required_kind = expected_kind if is_leaf else "directory"
-            if current_kind != required_kind:
-                if required_kind == "directory":
-                    raise NotADirectoryError(f"Project path is not a directory: {current}")
-                raise IsADirectoryError(f"Project path is a directory, not a file: {current}")
+        path = project_root / rendered_path
+        try:
+            with _managed_parent(project_root, path, create=False) as parent:
+                _existing_path_kind(parent, path.name, expected_kind)
+        except FileNotFoundError:
+            continue  # Missing parents are created only after all paths pass preflight.
 
 
 def initialize_usw(project: Path) -> list[tuple[Path, bool]]:
