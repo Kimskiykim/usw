@@ -4,6 +4,7 @@ set -eu
 
 MODE="all"
 FORCE=0
+CHECK=0
 
 case "$#" in
   0)
@@ -11,6 +12,8 @@ case "$#" in
   1)
     if [ "$1" = "--force" ]; then
       FORCE=1
+    elif [ "$1" = "--check" ]; then
+      CHECK=1
     else
       MODE="$1"
     fi
@@ -19,20 +22,40 @@ case "$#" in
     MODE="$1"
     if [ "$2" = "--force" ]; then
       FORCE=1
+    elif [ "$2" = "--check" ]; then
+      CHECK=1
     else
-      echo "Usage: ./install.sh [all|qwen|codex|claude] [--force]" >&2
+      echo "Usage: ./install.sh [all|qwen|codex|claude] [--force|--check]" >&2
       exit 2
     fi
     ;;
   *)
-    echo "Usage: ./install.sh [all|qwen|codex|claude] [--force]" >&2
+    echo "Usage: ./install.sh [all|qwen|codex|claude] [--force|--check]" >&2
     exit 2
     ;;
 esac
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$0" in /*) installer=$0 ;; *) installer=./$0 ;; esac
+# A launcher symlink may sit next to a different, complete distribution.
+links=0
+while [ -L "$installer" ]; do
+  links=$((links + 1))
+  if [ "$links" -gt 40 ]; then
+    printf '%s\n' "USW cannot resolve installer: $0" >&2
+    exit 1
+  fi
+  target=$(readlink -n "$installer" && printf .)
+  target=${target%.}
+  case "$target" in
+    /*) installer=$target ;;
+    *) installer=${installer%/*}/$target ;;
+  esac
+done
+# Keep the physical directory intact even when its name ends in a newline.
+ROOT_DIR=$(CDPATH= cd -P -- "${installer%/*}/" && printf '%s.' "$PWD")
+ROOT_DIR=${ROOT_DIR%.}
 SKILL_NAMES="usw-initialize-project usw-manage-handoff usw-create-flow usw-run-flow usw-find-flow usw-assess-flow"
-LEGACY_SKILL_NAMES="usw-init usw-refine-task usw-execute-task usw-verify-task usw-route-task usw-refine-intent usw-plan-small-steps usw-explain-me usw-structured-review"
+LEGACY_SKILL_NAMES="usw-init usw-refine-task usw-execute-task usw-verify-task usw-route-task usw-refine-intent usw-plan-small-steps usw-explain-me usw-structured-review usw-brainstorm-solutions usw-manage-artifacts"
 COMMAND_NAMES="usw-init.md usw-handoff.md usw-resume.md usw-reviewer-llm-critic.md usw-find-flow.md usw-assess-flow.md usw-scout.md usw-hypothesis-checker.md usw-bounded-implementer.md usw-coverage-checker.md"
 LEGACY_COMMAND_NAMES="usw-route-task.md usw-refine-intent.md usw-plan-small-steps.md usw-explain-me.md"
 QWEN_HOME_DIR="${QWEN_HOME:-${HOME}/.qwen}"
@@ -46,23 +69,49 @@ CLAUDE_SKILLS_DIR="$CLAUDE_HOME_DIR/skills"
 CLAUDE_COMMANDS_DIR="$CLAUDE_HOME_DIR/commands"
 
 usage() {
-  echo "Usage: ./install.sh [all|qwen|codex|claude] [--force]" >&2
+  echo "Usage: ./install.sh [all|qwen|codex|claude] [--force|--check]" >&2
   exit 2
 }
 
 fail() {
-  echo "USW installation failed for $1: $2. The installation may contain a mixed version; check it before use." >&2
+  if [ "$CHECK" -eq 1 ]; then
+    printf '%s\n' "USW cannot compare $1: $2" >&2
+    exit 2
+  fi
+  printf '%s\n' "USW installation failed for $1: $2. The installation may contain a mixed version; check it before use." >&2
   exit 1
+}
+
+check_source_file() {
+  entry="$1/$2"
+  [ -f "$entry" ] || fail "$entry" "missing $3"
+  # A link inside the payload may depend on a component we are about to remove.
+  while [ "$entry" != "$1" ]; do
+    [ ! -L "$entry" ] || fail "$entry" "symbolic link in required source path"
+    entry=${entry%/*}
+  done
 }
 
 check_sources() {
   for skill_name in $SKILL_NAMES; do
-    source_path="$ROOT_DIR/skills/$skill_name"
-    [ -d "$source_path" ] && [ -f "$source_path/SKILL.md" ] || fail "$source_path" "missing skill source"
+    check_source_file "$ROOT_DIR/skills" "$skill_name/SKILL.md" "skill source"
   done
   for command_name in $COMMAND_NAMES; do
-    source_path="$ROOT_DIR/commands/$command_name"
-    [ -f "$source_path" ] || fail "$source_path" "missing command source"
+    check_source_file "$ROOT_DIR/commands" "$command_name" "command source"
+  done
+  for script in usw-initialize-project/scripts/init_usw.py \
+                usw-initialize-project/scripts/safe_access.py \
+                usw-manage-handoff/scripts/handoff_state.py \
+                usw-run-flow/scripts/run_flow.py; do
+    check_source_file "$ROOT_DIR/skills" "$script" "required script"
+  done
+  for template in usw.yaml local/HANDOFF.md flows/examples/README.md \
+                  flows/examples/chat-review.md flows/examples/dev-test.md \
+                  flows/examples/plan-small-steps.md flows/examples/refine-intent.md \
+                  change/design.md change/proposal.md change/spec.md change/tasks.md \
+                  review/receipt.md task/task.md task/development-evidence.md \
+                  task/testing-evidence.md; do
+    check_source_file "$ROOT_DIR/skills" "usw-initialize-project/templates/$template" "required template"
   done
 }
 
@@ -74,9 +123,129 @@ check_target() {
   fi
 }
 
+# Both GNU and BSD stat report the link itself by default.
+entry_id() {
+  stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1"
+}
+
+# Missing names cannot be compared by inode. Fold ASCII and treat unknown
+# filesystem equivalences conservatively until a different segment rules them out.
+possible_alias() {
+  case "$1$2" in *[![:print:]]*) return 0 ;; esac
+  [ "$1" = "$2" ]
+}
+
+check_future_path() {
+  ancestor=$1
+  prefix=
+  while [ ! -d "$ancestor" ]; do
+    segment=${ancestor##*/}
+    case "$segment" in
+      ''|.) ;;
+      ..) fail "$1" "cannot determine source overlap" ;;
+      *) prefix=$segment/$prefix ;;
+    esac
+    ancestor=${ancestor%/*}
+    [ -n "$ancestor" ] || ancestor=/
+  done
+  [ . -ef "$ancestor" ] || return 0
+  prefix=$(printf '%s' "$prefix" | tr '[:upper:]' '[:lower:]')
+  pending=$future
+  while [ -n "$pending" ]; do
+    segment=${pending%%/*}
+    pending=${pending#*/}
+    case "$segment" in ''|.) continue ;; esac
+    if [ -n "$prefix" ]; then
+      possible_alias "$segment" "${prefix%%/*}" || return 0
+      prefix=${prefix#*/}
+    else
+      for name in $2; do
+        if possible_alias "$segment" "$name"; then
+          fail "$path" "path may depend on future installation target $1/$name"
+        fi
+      done
+      return 0
+    fi
+  done
+}
+
+# Check the directory entry itself, before following any link it contains.
+check_path_step() {
+  case "$1" in /*) parent=$1 ;; *) parent=$start/$1 ;; esac
+  if [ -n "$future" ]; then
+    check_future_path "$parent" "$2"
+    return
+  fi
+  [ . -ef "$parent" ] || return 0
+  for name in $2; do
+    if [ "$part" != "$name" ]; then
+      [ "./$part" -ef "./$name" ] || continue
+      current=$(entry_id "./$part") || fail "$path" "cannot identify path entry"
+      target_id=$(entry_id "./$name") || fail "$path" "cannot identify target entry"
+      [ "$current" = "$target_id" ] || continue
+    fi
+    fail "$path" "source or destination depends on installation target $1/$name"
+  done
+}
+
+check_install_path() (
+  CDPATH=
+  path=$1
+  cd -P .
+  start=$PWD
+  future=
+  case "$path" in /*) rest=$path/ ;; *) rest=$start/$path/ ;; esac
+  cd /
+  # A resolved endpoint alone loses dependencies on earlier links and '..'.
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    case "$part" in ''|.) continue ;; esac
+    if [ ! -e "./$part" ] && [ ! -L "./$part" ]; then
+      export LC_ALL=C
+      future=$(printf '%s/%s' "$part" "$rest" | tr '[:upper:]' '[:lower:]')
+    fi
+    case "$MODE" in all|qwen)
+      check_path_step "$QWEN_SKILLS_DIR" "$SKILL_NAMES $LEGACY_SKILL_NAMES"
+      check_path_step "$QWEN_COMMANDS_DIR" "$COMMAND_NAMES $LEGACY_COMMAND_NAMES" ;;
+    esac
+    case "$MODE" in all|codex)
+      check_path_step "$CODEX_SKILLS_DIR" "$SKILL_NAMES $LEGACY_SKILL_NAMES"
+      check_path_step "$CODEX_COMMANDS_DIR" "$COMMAND_NAMES $LEGACY_COMMAND_NAMES" ;;
+    esac
+    case "$MODE" in all|claude)
+      check_path_step "$CLAUDE_SKILLS_DIR" "$SKILL_NAMES $LEGACY_SKILL_NAMES"
+      check_path_step "$CLAUDE_COMMANDS_DIR" "$COMMAND_NAMES $LEGACY_COMMAND_NAMES" ;;
+    esac
+    if [ -L "./$part" ]; then
+      [ -d "./$part" ] || fail "$path" "cannot resolve directory link"
+      # Preserve trailing newlines in the link value across command substitution.
+      link=$(readlink -n "./$part" && printf .) || fail "$path" "cannot read directory link"
+      case "$link" in /*) cd / ;; esac
+      rest=${link%.}/$rest
+    elif [ -d "./$part" ]; then
+      cd -P -- "./$part" || fail "$path" "cannot determine source overlap"
+    else
+      case "/$rest" in */../*) fail "$path" "cannot determine source overlap" ;; esac
+      break
+    fi
+  done
+  [ "$2" = target ] || exit 0
+  # mkdir -p may create several directories. Check the nearest existing one.
+  while :; do
+    if [ . -ef "$ROOT_DIR/skills" ] || [ . -ef "$ROOT_DIR/commands" ]; then
+      fail "$1" "target overlaps installation source"
+    fi
+    [ . -ef .. ] && break
+    cd -P .. || fail "$1" "cannot determine source overlap"
+  done
+)
+
 check_agent_targets() {
   skills_dir="$1"
   commands_dir="$2"
+  check_install_path "$skills_dir" target
+  check_install_path "$commands_dir" target
   for skill_name in $SKILL_NAMES; do
     check_target "$skills_dir/$skill_name"
   done
@@ -174,11 +343,20 @@ install_agent() {
 case "$MODE" in all|qwen|codex|claude) ;; *) usage ;; esac
 check_sources
 
+if [ "$CHECK" -eq 1 ]; then
+  exec python3 -I -S -B -X utf8 "$ROOT_DIR/dev/check_installation.py" "$ROOT_DIR" "$MODE" "$SKILL_NAMES" "$COMMAND_NAMES" \
+    "$LEGACY_SKILL_NAMES" "$LEGACY_COMMAND_NAMES" "$QWEN_SKILLS_DIR" "$QWEN_COMMANDS_DIR" \
+    "$CODEX_SKILLS_DIR" "$CODEX_COMMANDS_DIR" "$CLAUDE_SKILLS_DIR" "$CLAUDE_COMMANDS_DIR"
+fi
+
 if [ "$MODE" = all ] && [ "$FORCE" -eq 0 ]; then
   check_agent_pair "$QWEN_SKILLS_DIR" "$QWEN_COMMANDS_DIR" "$CODEX_SKILLS_DIR" "$CODEX_COMMANDS_DIR" qwen codex
   check_agent_pair "$QWEN_SKILLS_DIR" "$QWEN_COMMANDS_DIR" "$CLAUDE_SKILLS_DIR" "$CLAUDE_COMMANDS_DIR" qwen claude
   check_agent_pair "$CODEX_SKILLS_DIR" "$CODEX_COMMANDS_DIR" "$CLAUDE_SKILLS_DIR" "$CLAUDE_COMMANDS_DIR" codex claude
 fi
+
+check_install_path "$ROOT_DIR/skills" source
+check_install_path "$ROOT_DIR/commands" source
 
 case "$MODE" in
   all)
