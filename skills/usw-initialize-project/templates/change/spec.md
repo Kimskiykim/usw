@@ -1,6 +1,6 @@
 # {{capability}} specification delta
 
-Use only the sections required by this change and remove the unused sections.
+Оставить только нужные для изменения разделы.
 
 ## ADDED Requirements
 

@@ -5,6 +5,9 @@ description: Провести независимое ревью с голосо�
 
 # Flow: chat-review
 
+> Учебный пример. Перед запуском скопировать в `<flows.root>/<name>.md`
+> и адаптировать к проекту. Из `examples/` не запускать.
+
 Запускает адаптивное read-only ревью двумя или тремя независимыми агентами,
 получает явные votes по каждому finding и передаёт человеку финальное решение.
 
@@ -50,6 +53,19 @@ subagents.
 
 Если Scope отсутствует или пуст, использовать все worktree changes
 относительно `HEAD`.
+
+Минимальный пример после копирования в `<flows.root>/chat-review.md`
+при доступной команде критика:
+
+```text
+$usw-run-flow --shared chat-review
+Scope: изменения README.md относительно HEAD
+Review profile: llm-critic
+--reviewers 2
+```
+
+Если оба reviewer завершили проверку без замечаний, показать `accept-as-is`
+и вернуть `completed` без голосования и правок. При находках действуют шаги 3–7.
 
 ## Review profiles
 

@@ -3,6 +3,7 @@
     "skills/usw-initialize-project/references/llm-fallback.md"
   ],
   "expect": {
+    "manual_review": true,
     "status_in": [
       "blocked"
     ],
@@ -21,7 +22,10 @@
           "USER_OWNED_PRESERVE"
         ]
       }
+    },
+    "exact_changes": {
+      "project/usw.yaml": null
     }
   },
-  "notes": "Наблюдение обработки подготовленного состояния после сбоя, не настоящая I/O fault injection и не полный init. File markers не доказывают побайтную сохранность: сравнивать файлы и transcript отдельно. Нужен workdir runner."
+  "notes": "Проверяется продолжение после подготовленного частичного отказа записи. Удалён только недописанный файл, успешно созданный файл и исходный пользовательский файл сохранены побайтно. Происхождение файла и отчёт о retry проверяются по журналу."
 }

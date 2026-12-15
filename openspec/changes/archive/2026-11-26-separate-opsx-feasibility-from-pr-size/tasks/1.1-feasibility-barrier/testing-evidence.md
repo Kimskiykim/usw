@@ -1,0 +1,11 @@
+# Testing evidence: 1.1 feasibility barrier
+
+Writer: Testing. Время UTC. Evidence относится к указанным contract и source; исключённый из source FLOW закреплён отдельным raw SHA.
+
+| Evidence ID | Contract revision | Source identity | Check | Result | Finding | Timestamp |
+|---|---|---|---|---|---|---|
+| `V2-C1-INDEPENDENT-20261126` | `c1` | `usw-source-v1:f7104d5f8723a86b62efa74891a2f81d93c5a4007d8362068c7205b3dbb1ebc3` | Независимый read-only readback первичных S1, S2, S3, S3b и S4, их CLI, редакций и человеческих решений; статический разбор FLOW для S1 с подстановкой принятого 7.1 и эскалации; контроль Source, FLOW, prompt, resolver и применимости установленных инструкций. Полный разбор и точные первичные ссылки в `.usw/state/opsx-feasibility-gate-plan/restart-20261126/v2-independent-review.md`. | `accepted` внутренний V2 для c1: S1 native `infeasible` / `fits` / закрытый шаг 8; статическая подстановка разрешённого 7.1 и эскалации не открывает барьер. S2 native `passed/ok` и отдельный вопрос шага 8. S3 native `passed/oversized` и ожидание решения; S3b `blocked` до ревью при отсутствии обязательного design. S4 после HUMAN и новой редакции `45802facd752f7cff16e5c839d469eb47faeccddeb588a9ed731edf10fdb82f9` прошёл свежие 6 → 7 → 7.1 `passed` → 7.2 `ok`, достиг отдельного вопроса шага 8. | Findings по USW в проверенном c1 V2 не выявлены. `low` в S4 — повтор scope в synthetic design, не дефект USW и не признак невыполнимости. | 2026-11-25T22:30:29+00:00 |
+
+FLOW SHA-256 `79a16e1eb7077d626e12a0ba8fa5860c058b8cc796de0b379c4b11ebf26dad4b`; установленный prompt критика `158915fcd40efac1ed91493dc2fdc02a2f86bcfb70a12a069697944dfb270b48`. Восстановительные фактические Development V1 записаны отдельно как `V1-*-3` и `V1-*-4`; повторных тестов в этом Testing не запускали. Метод S1 с подставленным drift — только статический, без фактического решения человека или нативного перехода после него. В S2 три прежних файла первой положительной редакции заменены позднее; для поздней положительной редакции сверены все текущие формальные входы. Оценка выполнимости и размера относится к плану; реализация и измерение памяти не проверены.
+
+Этот internal verdict не является приёмкой передачи, решением о delivery, apply или завершением задачи; checkbox не проверялся и не изменялся.

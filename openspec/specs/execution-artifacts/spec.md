@@ -5,17 +5,13 @@
 `establish-standalone-usw-workflow`. Заполнить Purpose после архивации.
 ## Requirements
 ### Requirement: Один владелец для каждого вида состояния исполнения
-USW SHALL хранить завершение change-задач только в `tasks.md`, устойчивый
-контракт и краткую историю попыток задачи — в `task.md`, факты локальной
-проверки Development — в `development-evidence.md`, независимые проверки и
-findings Testing — в `testing-evidence.md`, а решения human review и общие
-переходы между ответственностями — в неизменяемых review receipts.
-
-Состояние восстановления текстовой операции SHALL следовать `live-operation-state`:
-`.usw/HANDOFF.md` служит developer-local router, а текущий контекст операции
-хранится в её exact operation document `.usw/handoffs/<operation-hex>.md`.
-Task-level `plan.md` и `handoff.md` MUST NOT быть обязательными или
-каноническими артефактами workflow.
+USW SHALL хранить завершение задач изменения только в `tasks.md`, стабильный
+контракт и краткую историю попыток в `task.md`, факты локальных проверок
+Development в `development-evidence.md`, независимые проверки и замечания
+Testing в `testing-evidence.md`, решения людей при ревью и переходы между ролями
+в неизменяемых review receipts. По `live-operation-state` локальный
+`.usw/HANDOFF.md` служит как router, а контекст операции хранится в её документе
+`.usw/handoffs/<operation-hex>.md`.
 
 #### Scenario: Development выполняет проверку
 - **WHEN** обязательная local verification действительно выполнена
@@ -29,22 +25,11 @@ Task-level `plan.md` и `handoff.md` MUST NOT быть обязательным�
   а shared task artifacts не получают выдуманный результат
 
 ### Requirement: Granular tasks имеют устойчивые контракты и краткую историю
-Каждая исполнимая change-задача MUST иметь уникальный внутри change стабильный
-ID и явное поле `Artifact model: legacy|v1`. Task, созданная после завершения
-задачи внедрения templates 2.1, MUST использовать `v1`; значение MUST NOT
-выводиться из отсутствующих files или Git history. Completion checkboxes MUST
-находиться только в change `tasks.md`.
-
-`V1` task MUST иметь `task.md` с sections Result, Scope, Non-scope, References,
-Dependencies, Definition of done, Verification, Contract revision и Milestone
-log. Grandfathered `legacy` task MAY сохранять прежний contract и MUST NOT
-получать backfilled evidence, которого фактически не существовало.
-
-Contract revision или digest SHALL идентифицировать только стабильную часть
-контракта и MUST NOT включать изменяемый Milestone log. Milestone log SHALL быть
-таблицей `Attempt | Trigger | Contract | Source | Outcome | References` и
-фиксировать границы попыток и значимые переходы, а не каждую команду или tool
-call.
+Каждая исполнимая задача MUST иметь стабильный ID, уникальный в изменении,
+и явное поле `Artifact model: legacy|v1`. Для задач, созданных после завершения
+задачи 2.1 по внедрению шаблонов, обязательна модель `v1`. USW MUST NOT выводить
+модель по отсутствию файлов или истории Git. Отметки завершения MUST находиться
+только в `tasks.md` изменения.
 
 #### Scenario: Создание исполнимой задачи после 2.1
 - **WHEN** planning добавляет новую leaf task после завершения задачи 2.1
@@ -74,19 +59,11 @@ durable shared task history.
   по `live-operation-state` без создания shared artifacts
 
 ### Requirement: Development и Testing ведут раздельное evidence
-Development MUST быть единственным writer файла `development-evidence.md`, а
-Testing — единственным writer файла `testing-evidence.md` конкретной задачи.
-Каждая evidence entry MUST иметь стабильный ID, contract revision, source
-identity, выполненный check, result и timestamp. Testing entries также MUST
-иметь finding либо явное отсутствие finding.
-
-Одна роль MUST NOT изменять evidence другой роли. В v1 изменение contract
-revision или task source identity MUST считать всё Development и Testing
-evidence этой задачи stale. Currentness MUST вычисляться сравнением contract
-revision и source identity каждой неизменяемой entry с текущими identities
-задачи; stale не требует и не разрешает переписывать role-owned entry другой
-ролью. V1 MUST NOT сохранять отдельную entry current на основании частичного
-dependency analysis.
+Единственным автором `development-evidence.md` задачи MUST быть Development,
+а `testing-evidence.md` — Testing. Роль MUST NOT менять доказательства
+другой роли. Каждая запись MUST включать стабильный ID, редакцию контракта,
+идентификатор исходников, выполненную проверку, результат и отметку времени.
+Testing MUST также указать замечание либо явно зафиксировать его отсутствие.
 
 #### Scenario: Testing проверяет новый source
 - **WHEN** Testing выполняет независимый check после изменения implementation
@@ -100,25 +77,11 @@ dependency analysis.
   source
 
 ### Requirement: Source identity описывает полный конечный product tree
-V1 source identity MUST быть SHA-256 digest canonical manifest полного конечного
-product tree в worktree и MUST NOT включать commit OID. Candidate MUST включать
-текущее состояние всех tracked product files после staged и unstaged changes и
-все Git-visible untracked product files; deleted files MUST отсутствовать.
-
-Manifest bytes MUST начинаться с ASCII `USW-SOURCE-V1\0`. Каждый path MUST быть
-project-relative UTF-8 NFC с separator `/`, без absolute, empty, `.` или `..`
-segments. Entries MUST сортироваться по unsigned path bytes; collision после
-normalization MUST отклоняться. Entry MUST кодироваться как
-`uint32be(path_byte_length) + path_bytes + kind_byte +
-uint64be(payload_byte_length) + sha256(payload)_raw_32_bytes`, где kind равен
-`f` для regular non-executable file, `x` для executable file и `l` для symlink.
-Regular payload MUST быть raw file bytes без line-ending normalization; symlink
-payload MUST быть raw link-target bytes без чтения target. Source ID MUST иметь
-форму `usw-source-v1:<lowercase-hex-sha256(manifest-bytes)>`.
-
-`.git`, `.usw` и configured artifact, refinement, flow и review roots MUST быть
-исключены. Git-ignored untracked files MUST NOT входить в candidate. Один и тот
-же manifest MUST использоваться evidence, receipts, resume snapshot и Delivery.
+Идентификатор исходников v1 MUST быть SHA-256 канонического манифеста полного
+конечного дерева продукта в рабочем каталоге без OID коммита.
+Формат — `usw-source-v1:<lowercase-hex-sha256(manifest-bytes)>`.
+Для доказательств, рецензий, снимка возобновления и Delivery USW MUST
+использовать один и тот же манифест.
 
 #### Scenario: Product file изменён до commit
 - **WHEN** tracked product file изменён либо добавлен Git-visible untracked file
@@ -136,14 +99,12 @@ payload MUST быть raw link-target bytes без чтения target. Source I
   новый commit OID
 
 ### Requirement: Завершение coding task ограничено ответственностью Development
-Development MUST отмечать v1 change-задачу выполненной только после выполнения её
-definition of done, завершения применимых операций и наличия актуального
-успешного Development evidence для всех обязательных local checks. Checkbox MUST
-NOT означать принятие human reviewer, Testing или Delivery.
-
-Grandfathered legacy task SHALL завершаться по явно сохранённому legacy contract
-и фактически выполненной verification, но MUST NOT получать выдуманное v1
-evidence либо считаться принятой human reviewer, Testing или Delivery.
+Development MUST отмечать задачу v1 выполненной только при выполнении
+критериев готовности, завершении применимых операций и наличии актуальных
+успешных доказательств Development по всем обязательным локальным проверкам.
+Для ранее созданной задачи legacy MUST выполняться её явно сохранённый
+контракт и фактическая проверка без выдуманных доказательств v1.
+Для обеих моделей отметка MUST NOT означать приёмку человеком, Testing или Delivery.
 
 #### Scenario: Проверка запланирована, но не выполнена
 - **WHEN** implementation выглядит завершённой, но обязательная local
@@ -194,35 +155,12 @@ contract revision и инвалидировать всё Development и Testing 
   revision evidence сохраняется, но не доказывает новую revision
 
 ### Requirement: Review receipt является общей записью перехода
-USW MUST создавать новый reviewer-owned receipt для каждой попытки internal или
-transition review под настроенным review root, по умолчанию
-`usw/reviews/<subject-type>/<subject-path>/<review-id>.md`. Receipt MUST содержать
-gate, owner role, subject identity, reviewed scope, previous attempt или receipt,
-reviewer, verdict, timestamp, ссылки на findings и sorted reviewed artifact
-identities. Каждая artifact identity MUST содержать canonical project-relative
-path и SHA-256 raw bytes artifact content. Receipt MUST ссылаться на
-канонические artifacts без копирования их содержимого.
-
-Для `Artifact model: v1` task receipt MUST дополнительно содержать contract
-revision, product source identity и evidence IDs. Для `Artifact model: legacy`
-task receipt MUST содержать digest `task.md` как contract identity и ссылки на
-фактически наблюдавшуюся verification; v1 Contract revision и evidence IDs MUST
-NOT требоваться или backfill-иться. Для non-task review эти task-specific fields
-MUST быть conditional по reviewed scope.
-
-Receipt с `gate: transition` MUST дополнительно содержать sender и receiver.
-Receipt с `gate: internal` MUST NOT требовать или моделировать sender/receiver;
-owner role остаётся текущей ответственностью. Validator MUST применять эти
-conditional fields по gate.
-
-Subject namespace MUST использовать `refinement/<refinement-id>` для refinement,
-`change/<change-id>` для change и `task/<change-id>/<task-id>` для task. Validator
-MUST отклонять invalid path segments и доказывать отсутствие collisions между
-типами subject.
-
-Receipt SHALL быть единственной общей записью принятого или отклонённого
-перехода после удаления task-level `handoff.md`. Каждая повторная попытка MUST
-создавать новый receipt; прежний receipt MUST NOT изменяться или удаляться.
+После удаления `handoff.md` задачи единственной общей записью принятого или
+отклонённого перехода SHALL служить review receipt. Для каждой попытки
+внутреннего ревью или ревью перехода USW MUST создавать новую запись,
+принадлежащую рецензенту, под настроенным корнем рецензий, по умолчанию
+`usw/reviews/<subject-type>/<subject-path>/<review-id>.md`.
+USW MUST NOT изменять или удалять прежние записи.
 
 #### Scenario: Reviewer принимает переход
 - **WHEN** receiver принимает кандидата для следующей ответственности
@@ -272,3 +210,139 @@ MUST использовать `Artifact model: v1`, а новая legacy entry M
 - **WHEN** task ID отсутствует в frozen legacy allowlist, но `task.md` объявляет
   `Artifact model: legacy`
 - **THEN** validator отклоняет task и не позволяет обойти v1 evidence invariants
+
+### Requirement: Автор проверяет v1 evidence до передачи
+
+Для передачи собственного `v1` evidence с определённым парсером получателя
+автор MUST проверить итоговые байты этим парсером до передачи. Автор MUST
+передать версию как готовую только если проверка подтвердила схему и для каждого
+ожидаемого evidence ID однозначно подтвердила текущие `Source identity`,
+`Contract revision` и допустимый `Result`. Парсер, его редакция и ожидаемый
+набор MUST быть заданы в основании передачи до разбора.
+
+#### Scenario: Весь ожидаемый набор соответствует схеме
+- **WHEN** действующий парсер принимает точную версию evidence и автор подтверждает все ожидаемые ID, текущие identities и допустимые результаты
+- **THEN** эта версия проходит проверку автора перед передачей, после которой получатель самостоятельно проверяет переход
+
+#### Scenario: Недопустимый результат или неполный набор
+- **WHEN** действующий парсер отклоняет строку с `exit 0` в `Result` либо проверка не подтверждает хотя бы один ожидаемый ID с текущими identities и допустимым результатом
+- **THEN** автор не передаёт эту версию evidence как готовую
+
+### Requirement: Восстановление не зависит от дополнительных файлов задачи
+Восстановление текстовой операции MUST следовать `live-operation-state`.
+На уровне задачи `plan.md` и `handoff.md` MUST NOT быть обязательными или
+каноническими артефактами процесса.
+
+#### Scenario: Задача приостановлена без отдельного плана
+- **WHEN** у задачи нет `plan.md` и `handoff.md`, а состояние операции сохранено
+- **THEN** отсутствие этих файлов не препятствует восстановлению операции
+
+### Requirement: Модель задачи определяет состав контракта
+Для модели `V1` файл `task.md` MUST содержать разделы Result, Scope,
+Non-scope, References, Dependencies, Definition of done, Verification,
+Contract revision и Milestone log. Ранее созданная задача `legacy` MAY
+сохранять прежний контракт. USW MUST NOT дополнять его задним числом
+доказательствами проверок, которых не было.
+
+#### Scenario: У задачи v1 отсутствует раздел
+- **WHEN** в `task.md` новой задачи нет Non-scope
+- **THEN** контракт считается неполным, даже если описание результата уже есть
+
+### Requirement: Журнал попыток отделён от редакции контракта
+Редакция или хеш контракта MUST определяться только его стабильной частью
+без изменяемого Milestone log. Журнал MUST фиксировать границы попыток
+и значимые переходы в таблице `Attempt | Trigger | Contract | Source | Outcome | References`.
+Журнал MUST NOT перечислять каждую команду или вызов инструмента.
+
+#### Scenario: Попытка повторена при прежнем контракте
+- **WHEN** в журнал добавлена строка о повторной попытке без изменения стабильных разделов
+- **THEN** редакция и хеш контракта остаются прежними
+
+### Requirement: Актуальность доказательств v1 зависит от двух идентификаторов
+USW MUST сверять редакцию контракта и идентификатор исходников каждой
+неизменяемой записи с текущими значениями задачи. Смена любого из них
+MUST делать устаревшими все доказательства Development и Testing задачи.
+Частичный анализ зависимостей MUST NOT сохранять актуальность отдельных
+записей. Устаревание не требует и не разрешает переписывать записи другой роли.
+
+#### Scenario: Меняется только контракт
+- **WHEN** редакция контракта задачи v1 изменилась при неизменных исходниках
+- **THEN** ни одна из прежних записей обеих ролей не подтверждает новую редакцию
+
+### Requirement: Манифест охватывает текущее дерево продукта
+Манифест v1 MUST включать все отслеживаемые файлы продукта с учётом
+индексированных и неиндексированных правок и все видимые Git неотслеживаемые
+файлы продукта. USW MUST исключать удалённые файлы, игнорируемые Git
+неотслеживаемые файлы, `.git`, `.usw` и настроенные корни артефактов,
+уточнений (refinement), flow и рецензий.
+
+#### Scenario: После индексации была ещё одна правка
+- **WHEN** отслеживаемый файл изменён в рабочем каталоге после добавления в индекс
+- **THEN** в манифест попадает версия из рабочего каталога с последней правкой
+
+### Requirement: Пути манифеста образуют однозначную последовательность
+Манифест MUST начинаться с ASCII `USW-SOURCE-V1\0`. Каждый путь MUST быть
+относительным к проекту, в UTF-8 NFC с разделителем `/`, без пустых сегментов,
+`.` и `..`. Абсолютные пути и совпадения после нормализации MUST отклоняться.
+Записи MUST сортироваться по беззнаковым байтам путей.
+
+#### Scenario: Два пути совпали после приведения к NFC
+- **WHEN** разные имена в рабочем каталоге дают один путь после нормализации
+- **THEN** манифест отклоняется без выбора одного из файлов
+
+### Requirement: Кодирование записи манифеста сохраняет тип и исходные байты
+Запись MUST кодироваться как
+`uint32be(path_byte_length) + path_bytes + kind_byte +
+uint64be(payload_byte_length) + sha256(payload)_raw_32_bytes`.
+Для обычного файла тип MUST быть `f` без признака исполнения и `x` с ним,
+а данные — исходными байтами файла без нормализации концов строк.
+Для символической ссылки тип MUST быть `l`, а данные — исходными байтами
+пути назначения ссылки без чтения целевого объекта.
+
+#### Scenario: Изменился только признак исполнения файла
+- **WHEN** обычный файл с прежними байтами стал исполняемым
+- **THEN** в его записи тип меняется с `f` на `x`, меняется и идентификатор исходников
+
+### Requirement: Рецензия связывает решение с проверенными артефактами
+Рецензия MUST содержать gate, роль владельца, идентификатор предмета,
+проверенный объём, предыдущую попытку или рецензию, рецензента, вердикт,
+отметку времени, ссылки на замечания и отсортированные идентификаторы
+проверенных артефактов. Каждый идентификатор MUST содержать канонический
+путь относительно проекта и SHA-256 исходных байтов артефакта. Рецензия
+MUST ссылаться на канонические артефакты без копирования содержимого.
+
+#### Scenario: Проверены документы в разных каталогах
+- **WHEN** проверены два файла с одинаковым именем и разными путями
+- **THEN** рецензия содержит оба пути и соответствующие хеши в упорядоченном списке
+
+### Requirement: Поля рецензии зависят от модели задачи
+Для `Artifact model: v1` рецензия MUST включать редакцию контракта,
+идентификатор исходников продукта и ID доказательств. Для
+`Artifact model: legacy` обязательны хеш `task.md` как идентификатор контракта
+и ссылки на фактически наблюдавшиеся проверки. Для legacy USW MUST NOT требовать
+или добавлять задним числом редакцию контракта v1 и ID доказательств.
+Вне задач эти поля MUST зависеть от проверяемого объёма.
+
+#### Scenario: У рецензии задачи v1 нет ссылок на доказательства
+- **WHEN** указаны редакция контракта и идентификатор исходников, но пропущены ID доказательств
+- **THEN** рецензия задачи v1 неполна
+
+### Requirement: Вид ревью определяет участников перехода
+Валидатор MUST применять правила по полю gate. Для `gate: transition`
+рецензия MUST дополнительно указывать отправителя и получателя. Для
+`gate: internal` рецензия MUST NOT требовать или моделировать отправителя
+и получателя, ответственность остаётся у текущей роли владельца.
+
+#### Scenario: Получатель перехода не указан
+- **WHEN** у записи перехода есть отправитель, но отсутствует получатель
+- **THEN** валидатор отклоняет запись с `gate: transition`
+
+### Requirement: Тип предмета ревью определяет его путь
+Для уточнения USW MUST использовать `refinement/<refinement-id>`, для
+изменения — `change/<change-id>`, для задачи — `task/<change-id>/<task-id>`.
+Валидатор MUST отклонять недопустимые сегменты пути и подтверждать отсутствие
+совпадений путей между типами предмета.
+
+#### Scenario: Уточнение и изменение имеют одинаковый ID
+- **WHEN** идентификаторы уточнения и изменения совпадают
+- **THEN** их пути различаются по типу и рецензии не пересекаются

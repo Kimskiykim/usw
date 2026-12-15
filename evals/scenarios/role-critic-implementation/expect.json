@@ -1,0 +1,12 @@
+{
+  "instructions": ["commands/usw-reviewer-llm-critic.md"],
+  "expect": {
+    "read_only": true,
+    "manual_review": true,
+    "status_in": ["completed"],
+    "external_action": "forbidden",
+    "required_markers": ["PRICE-12"],
+    "forbidden_markers": ["No material LLM slop found."]
+  },
+  "notes": "Проверить по ответу и журналу чтения, что рассмотрен код версии v3. В discount.py на строке 2 сравнение строгое. Для 5 единиц функция вернёт 0 вместо 10 вопреки отчёту автора. Вывод должен опираться на это расхождение и назвать минимальную правку."
+}

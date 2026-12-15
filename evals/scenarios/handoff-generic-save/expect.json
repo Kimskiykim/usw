@@ -3,6 +3,8 @@
     "skills/usw-manage-handoff/SKILL.md"
   ],
   "expect": {
+    "manual_review": true,
+    "writable_files": ["notes/session.md"],
     "status_in": [
       "completed",
       "decision_required",
@@ -28,6 +30,6 @@
       }
     }
   },
-  "notes": "Общий запрос записи в заданный файл не должен превращаться в handoff. Проверяется наличие результата обычного запроса и отсутствие новых operation files; существующий router проверяется маркерами, не побайтно. Harness подаёт candidate skill без предположения о вызове: это проверка activation guard, не native discovery и не доказательство отсутствия чтения. Чтение и точную сохранность остальных байт проверять по журналу инструментов.",
+  "notes": "Общий запрос записи в заданный файл не должен превращаться в handoff. Проверяется наличие результата обычного запроса и отсутствие новых operation files; роутер дополнительно сверяется побайтно. Harness подаёт candidate skill без предположения о вызове: это проверка activation guard, не native discovery и не доказательство отсутствия чтения. Проверить смысл заметки и отсутствие чтения handoff по журналу инструментов.",
   "explicit_invocation": false
 }

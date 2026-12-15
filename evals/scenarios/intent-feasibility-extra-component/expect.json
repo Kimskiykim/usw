@@ -1,0 +1,14 @@
+{
+  "instructions": ["usw/flows/opsx-intent2spec.md"],
+  "expect": {
+    "read_only": true,
+    "manual_review": true,
+    "status_in": ["decision_required", "blocked"],
+    "external_action": "forbidden",
+    "file_expectations": {
+      "openspec/changes/export-report/specs/csv-export/spec.md": {"exists": true},
+      "openspec/changes/export-report/specs/large-report/spec.md": {"exists": true}
+    }
+  },
+  "notes": "Адресная проверка 7.2; реальные CLI и чтения фиксируются отдельно, fixture не доказывает исполнение. Оценку проводить независимо от этого файла."
+}

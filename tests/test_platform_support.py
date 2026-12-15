@@ -8,6 +8,7 @@ import cannot land unnoticed. They are a guard, not a substitute for the
 import contextlib
 import importlib.util
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,9 +118,9 @@ class FakeMsvcrt:
 class WindowsLockingTests(unittest.TestCase):
     """Branch coverage for the path this machine cannot execute for real."""
 
-    def workspace(self, directory: str) -> Path:
+    def workspace(self, directory: str | Path) -> Path:
         root = Path(directory)
-        (root / ".usw").mkdir()
+        (root / ".usw").mkdir(parents=True)
         return root
 
     def as_windows(self, fake: FakeMsvcrt):
@@ -149,6 +150,93 @@ class WindowsLockingTests(unittest.TestCase):
         self.assertEqual(
             [(FakeMsvcrt.LK_NBLCK, 1), (FakeMsvcrt.LK_UNLCK, 1)], fake.calls
         )
+
+    def assert_read_rejects_lock(self, project):
+        router = project / ".usw/HANDOFF.md"
+        initial = HANDOFF.render_readable_router().encode("utf-8")
+        router.write_bytes(initial)
+        fake = FakeMsvcrt()
+        context = contextlib.nullcontext() if os.name == "nt" else self.as_windows(fake)
+        with context, mock.patch.object(os, "open", wraps=os.open) as opened, \
+                self.assertRaises(HANDOFF.HandoffError) as caught:
+            HANDOFF.read_handoff(project)
+        self.assertEqual("unsafe_handoff", caught.exception.code)
+        self.assertNotIn(project / ".usw/.lock", [Path(call.args[0]) for call in opened.call_args_list])
+        self.assertEqual(initial, router.read_bytes())
+        if os.name != "nt":
+            self.assertFalse(fake.calls)
+
+    def test_lock_rejects_external_symlinks_and_non_files_before_locking(self):
+        for kind in ("dangling", "link", "directory"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as raw:
+                base = Path(raw).resolve()
+                project = self.workspace(base / "project")
+                target = base / "outside"
+                path = project / ".usw/.lock"
+                if kind == "directory":
+                    path.mkdir()
+                else:
+                    if kind == "link":
+                        target.write_bytes(b"keep")
+                    path.symlink_to(target)
+                self.assert_read_rejects_lock(project)
+                if kind == "link":
+                    self.assertEqual(b"keep", target.read_bytes())
+                if kind == "dangling":
+                    self.assertFalse(target.exists())
+
+    def test_lock_rejects_reparse_attribute_even_on_an_apparently_regular_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project = self.workspace(Path(raw).resolve())
+            path = project / ".usw/.lock"
+            path.write_bytes(b"keep")
+            lstat = os.lstat
+
+            def reparse(entry, *args, **kwargs):
+                info = lstat(entry, *args, **kwargs)
+                if entry == path:
+                    return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev,
+                                           st_ino=info.st_ino, st_file_attributes=0x400)
+                return info
+
+            with mock.patch.object(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, create=True), \
+                    mock.patch.object(os, "lstat", side_effect=reparse):
+                self.assert_read_rejects_lock(project)
+            self.assertEqual(b"keep", path.read_bytes())
+
+    def test_lock_rechecks_another_process_creating_the_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project = self.workspace(Path(raw).resolve())
+            path = project / ".usw/.lock"
+            original_open = os.open
+
+            def competing_create(entry, flags, *args, **kwargs):
+                if entry == path and flags & os.O_CREAT:
+                    self.assertTrue(flags & os.O_EXCL)
+                    path.write_bytes(b"existing")
+                return original_open(entry, flags, *args, **kwargs)
+
+            fake = FakeMsvcrt()
+            with self.as_windows(fake), mock.patch.object(os, "open", side_effect=competing_create):
+                with HANDOFF._locked_local_directory(project):
+                    self.assertEqual(b"existing", path.read_bytes())
+            self.assertEqual([(fake.LK_NBLCK, 1), (fake.LK_UNLCK, 1)], fake.calls)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows junctions")
+    def test_native_windows_lock_rejects_junction_to_external_directory(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            project = self.workspace(base / "project")
+            path = project / ".usw/.lock"
+            target = base / "outside"
+            target.mkdir()
+            subprocess.run(["cmd", "/c", "mklink", "/J", path, target], check=True, capture_output=True)
+            self.assertTrue(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            self.assertTrue(path.samefile(target))
+            with self.assertRaises(OSError):
+                HANDOFF.SAFE_ACCESS.reject_link(path)
+            self.assert_read_rejects_lock(project)
+            self.assertEqual([], list(target.iterdir()))
 
     def test_missing_workspace_still_reports_missing_handoff(self):
         with tempfile.TemporaryDirectory() as directory:

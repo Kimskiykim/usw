@@ -8,16 +8,13 @@
 ## Requirements
 
 ### Requirement: Root executor создаёт nested execution context
-После подготовки root invocation USW SHALL позволять root executor передать
-именованный flow как nested work вместе с root execution identity и branch
-label. При включённом handoff root identity MUST быть точной зарегистрированной
-operation identity, возвращённой Begin. При отключённом handoff она MUST быть
-уникальной ephemeral identity, которая не сохраняется и не проверяется по local
-handoff artifacts.
-
-Nested context MUST исходить от root executor, MUST NOT выводиться из child flow
-Markdown или обычного user input и MUST NOT предоставляться как общий selector
-для обхода handoff.
+После подготовки корневого вызова USW SHALL разрешать передавать именованный
+flow как вложенную работу с идентификатором корня и меткой ветки.
+При включённом handoff брать точный зарегистрированный ID из Begin, иначе
+уникальный временный ID без сохранения и проверки по локальным файлам handoff.
+Контекст MUST поступать от корневого исполнителя. Запрещено выводить его из
+Markdown потомка или пользовательского ввода и давать общий селектор обхода
+handoff.
 
 #### Scenario: Root передаёт child flow
 - **WHEN** активный root executor назначает именованный child flow субагенту

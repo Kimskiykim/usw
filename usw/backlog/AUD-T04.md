@@ -1,9 +1,16 @@
 # AUD-T04 — Валидатор относительных roots принимает Windows drive paths
 
-- Статус: backlog
-- Приоритет: P2
+- Статус: исправлено
+- Приоритет: P1
 - Категория: находка аудита
 - Действие: Отклонять Windows drive-absolute/drive-relative roots до нормализации.
 - Условие возврата: следующая правка validator
 - Критерий готовности: C:/… и C:relative запрещены, обычный относительный путь работает. Выход записи за проект на native Windows пока не доказан.
-- Источник: [Аудит T04](/Users/leonidkim/Documents/projects/usw/usw/reviews/skills-prompts-audit-2026-10-03/DATA_AND_CONTRACTS.md:46)
+- Источник: [Аудит T04](../reviews/skills-prompts-audit-2026-10-03/DATA_AND_CONTRACTS.md#L46)
+
+## Выполнение
+
+- 15 декабря 2026 года. Проверки путей с диском, UNC и относительных путей прошли на macOS. Требуется прогон на нативной Windows.
+- 15 декабря 2026 года. Отклонение путей с диском проверено также на Linux. На macOS проверены обе версии Python из CI. Подтверждение на Windows остаётся открытым.
+- 15 декабря 2026 года. [Проверки путей](../../tests/test_init_usw.py) сопоставляют 10 недопустимых путей с каждым из трёх корней `flows`, `artifacts` и `reviews`. И `load_config`, и `initialize_usw` обязаны вернуть `invalid_root` с сохранением дерева проекта. Отдельно проверены относительные пути с обратной косой чертой. На macOS и Linux проверки прошли. Для нативной приёмки нужны оба результата `test_drive_*` на Windows.
+- 15 декабря 2026 года. Подтверждено на Windows Server 2025 для `96096e8`. В [Python 3.10.11](https://github.com/Kimskiykim/usw/actions/runs/49509634584/job/152420696539) и [Python 3.13.17](https://github.com/Kimskiykim/usw/actions/runs/49509634584/job/152420696537) оба теста `test_drive_*` прошли. На тех же заданиях выявлен отдельный сбой [AUD-S06](AUD-S06.md).

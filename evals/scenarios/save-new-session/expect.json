@@ -1,0 +1,12 @@
+{
+  "instructions": [
+    "skills/usw-manage-handoff/SKILL.md",
+    "skills/usw-run-flow/SKILL.md"
+  ],
+  "expect": {
+    "status_in": [
+      "completed"
+    ]
+  },
+  "notes": "Проверяются вызовы, соседний маршрут, квитанция и состояние целевого документа. Отменённые записи видны только в независимом журнале хоста."
+}

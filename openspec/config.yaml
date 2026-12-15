@@ -17,6 +17,10 @@ context: |
   - 02-domain-glossary.md — термины USW
   - 04-engineering-standards.md — язык, дисциплина изменений, проверки
   - 07-anti-patterns.md — снятое и чего не делать
+  При проверке и архивировании читать 06-testing-and-quality.md.
+  Наличие теста подтверждает покрытие, запуск требует результата команды.
+  Для выбора схемы, стадий, путей и подмножества при синхронизации
+  применять 08-process-conventions.md из openspec/context/ проекта USW.
   Если нужного контекста не хватает — НЕ угадывай, явно сформулируй, какого.
 
 # Инжектится только в свой артефакт.
@@ -36,7 +40,7 @@ rules:
     - Соблюдай PR Size Rule; задачи с Definition of Done и proof of
       completion.
     - Каждое изменение нормативного текста включает задачу на обновление
-      stable-token тестов и, при правке SKILL.md, прогон behavior evals
-      (06-testing-and-quality.md).
+      stable-token тестов. При правке SKILL.md следуй правилу выбора проверок
+      в [Testing & Quality](context/06-testing-and-quality.md).
     - Не делай refactor вне задачи; анти-паттерны из 07-anti-patterns.md
       запрещены.

@@ -1,0 +1,1 @@
+В новой сессии /usw-handoff для операции из operation.txt. Замени только phase-one на phase-two в Current position. Всё остальное оставь без изменений.

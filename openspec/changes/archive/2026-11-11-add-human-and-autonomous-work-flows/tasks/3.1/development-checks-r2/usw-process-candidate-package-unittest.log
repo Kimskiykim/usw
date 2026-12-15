@@ -1,0 +1,12 @@
+test_current_context_allows_declared_new_target_without_writing (test_work_delivery_flows.WorkDeliveryFlowsTests.test_current_context_allows_declared_new_target_without_writing) ... ok
+test_each_package_can_be_copied_alone_and_resolved_in_custom_root (test_work_delivery_flows.WorkDeliveryFlowsTests.test_each_package_can_be_copied_alone_and_resolved_in_custom_root) ... ok
+test_each_stale_reference_blocks_even_with_unchanged_product (test_work_delivery_flows.WorkDeliveryFlowsTests.test_each_stale_reference_blocks_even_with_unchanged_product) ... ok
+test_missing_or_malformed_context_and_wrong_role_are_rejected (test_work_delivery_flows.WorkDeliveryFlowsTests.test_missing_or_malformed_context_and_wrong_role_are_rejected) ... ok
+test_scope_prefix_traversal_and_symlink_targets_are_rejected (test_work_delivery_flows.WorkDeliveryFlowsTests.test_scope_prefix_traversal_and_symlink_targets_are_rejected) ... ok
+test_shared_resources_and_stable_flow_contracts (test_work_delivery_flows.WorkDeliveryFlowsTests.test_shared_resources_and_stable_flow_contracts) ... ok
+test_symlink_reference_does_not_become_a_trusted_input (test_work_delivery_flows.WorkDeliveryFlowsTests.test_symlink_reference_does_not_become_a_trusted_input) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.630s
+
+OK

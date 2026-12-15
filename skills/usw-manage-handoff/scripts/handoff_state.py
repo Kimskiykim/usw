@@ -175,6 +175,22 @@ _DescriptorDirectory = SAFE_ACCESS.DescriptorDirectory
 _PathnameDirectory = SAFE_ACCESS.PathnameDirectory
 
 
+def _open_lock_file(lock_path: Path) -> int:
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    # On Windows even exclusive creation can follow a dangling symlink.
+    try:
+        entry = SAFE_ACCESS.reject_link(lock_path)
+    except FileNotFoundError:
+        try:
+            return os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # A concurrent creator won. Validate its entry before reopening.
+            entry = SAFE_ACCESS.reject_link(lock_path)
+    if not stat.S_ISREG(entry.st_mode):
+        raise OSError("lock must be a regular file")
+    return os.open(lock_path, flags)
+
+
 @contextmanager
 def _exclusive_lock_file(path: Path):
     """Serialize transitions where flock is unavailable.
@@ -186,13 +202,19 @@ def _exclusive_lock_file(path: Path):
 
     lock_path = path / ".lock"
     try:
-        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = _open_lock_file(lock_path)
     except OSError as error:
         raise HandoffError(
             "unsafe_handoff", f"cannot open handoff lock: {lock_path}"
         ) from error
 
     try:
+        try:
+            held = os.fstat(descriptor)
+            if not stat.S_ISREG(held.st_mode) or not os.path.samestat(held, SAFE_ACCESS.reject_link(lock_path)):
+                raise OSError("lock file changed")
+        except OSError as error:
+            raise HandoffError("unsafe_handoff", f"invalid handoff lock: {lock_path}") from error
         for attempt in range(LOCK_RETRY_LIMIT):
             try:
                 msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
@@ -297,9 +319,17 @@ def _read_regular_at(
     *,
     missing_code: str,
     missing_detail: str,
+    candidate_sha256: str | None = None,
 ) -> str:
     try:
-        return directory.read_text(name)
+        if candidate_sha256 is None:
+            return directory.read_text(name)
+        raw = directory.read_bytes(name)
+        if hashlib.sha256(raw).hexdigest() != candidate_sha256:
+            raise HandoffError("stale_candidate", "candidate changed since preparation")
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise HandoffError("invalid_handoff", f"invalid UTF-8: {path}") from error
     except FileNotFoundError as error:
         raise HandoffError(missing_code, missing_detail) from error
     except OSError as error:
@@ -312,22 +342,27 @@ def _read_operation_at(
     operation: str,
 ) -> tuple[Path, str, Handoff]:
     path = _operation_path(root, operation)
-    with _opened_operation_directory(
-        root, local_directory
-    ) as (_, operation_directory):
-        content = _read_regular_at(
-            operation_directory,
-            operation_filename(operation),
-            path,
-            missing_code="missing_operation",
-            missing_detail=f"operation is not registered: {operation}",
-        )
-    parsed = parse_handoff(content)
-    if parsed.status == "idle" or parsed.metadata.get("Operation") != operation:
-        raise HandoffError(
-            "invalid_operation_state",
-            "operation document identity does not match its route",
-        )
+    try:
+        with _opened_operation_directory(
+            root, local_directory
+        ) as (_, operation_directory):
+            content = _read_regular_at(
+                operation_directory,
+                operation_filename(operation),
+                path,
+                missing_code="missing_operation",
+                missing_detail="registered operation document is missing",
+            )
+        parsed = parse_handoff(content)
+        if parsed.status == "idle" or parsed.metadata.get("Operation") != operation:
+            raise HandoffError(
+                "invalid_operation_state",
+                "operation document identity does not match its route",
+            )
+    except HandoffError as error:
+        raise HandoffError(error.code, f"{operation} ({path}): {error.detail}") from error
+    except (UnicodeError, RecursionError) as error:
+        raise HandoffError("invalid_handoff", f"{operation} ({path}): invalid encoded value") from error
     return path, content, parsed
 
 
@@ -337,7 +372,12 @@ def _timestamp(value: datetime | None = None) -> str:
 
 def _validate_timestamp(value: str, field_name: str) -> None:
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                            r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?", value):
+            raise ValueError("unsupported timestamp format")
+        # Python 3.10 accepts only three or six fractional digits.
+        normalized = re.sub(r"\.[0-9]+", lambda part: part[0].ljust(7, "0"), value)
+        parsed = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
     except ValueError as error:
         raise HandoffError(
             "invalid_handoff", f"{field_name} must be ISO 8601"
@@ -380,6 +420,13 @@ def _workspace_items(values: tuple[str, ...] | list[str], name: str) -> tuple[st
     return tuple(normalized)
 
 
+def _json_line(value: object) -> str:
+    # Markdown is parsed with splitlines(), which also treats these as boundaries.
+    return json.dumps(value, ensure_ascii=False).translate({
+        0x85: r"\u0085", 0x2028: r"\u2028", 0x2029: r"\u2029",
+    })
+
+
 def _render_workspace(
     base_revision: str,
     expected_writes: tuple[str, ...] | list[str] = (),
@@ -395,9 +442,9 @@ def _render_workspace(
         (
             f"- Base revision: {base_revision}",
             "- Expected writes: "
-            + json.dumps(expected, ensure_ascii=False, separators=(", ", ": ")),
+            + _json_line(expected),
             "- Observed changes: "
-            + json.dumps(observed, ensure_ascii=False, separators=(", ", ": ")),
+            + _json_line(observed),
         )
     )
 
@@ -417,7 +464,7 @@ def _parse_workspace(content: str) -> tuple[str, tuple[str, ...], tuple[str, ...
     try:
         expected = json.loads(lines[1][len(prefixes[1]) :])
         observed = json.loads(lines[2][len(prefixes[2]) :])
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise HandoffError(
             "invalid_workspace", "workspace values must be JSON arrays"
         ) from error
@@ -776,7 +823,7 @@ def parse_handoff(content: str) -> Handoff:
         raise HandoffError("invalid_handoff", "invalid active sections")
     try:
         exact_input = json.loads(sections["Input"])
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise HandoffError(
             "invalid_handoff", "Input must be one JSON string"
         ) from error
@@ -857,7 +904,7 @@ def render_begin(
         "Input digest": input_digest,
     }
     sections = {
-        "Input": json.dumps(user_input, ensure_ascii=False),
+        "Input": _json_line(user_input),
         "Done": "Nothing yet.",
         "Current position": "Before model execution.",
         "Next action": "Execute the loaded Markdown flow.",
@@ -871,6 +918,17 @@ def render_begin(
     return content
 
 
+def _discard_unpublished(directory, name: str, owned: os.stat_result, cause: BaseException) -> None:
+    try:
+        if not os.path.samestat(owned, directory.entry_info(name)):
+            raise OSError("file was replaced")
+        directory.unlink(name)
+    except FileNotFoundError:
+        pass
+    except OSError as cleanup:
+        raise OSError(f"{cause}. Cannot remove unpublished file {directory.path / name}: {cleanup}") from cause
+
+
 def _atomic_write(
     directory: _SafeDirectory,
     path: Path,
@@ -878,29 +936,30 @@ def _atomic_write(
     *,
     validator=parse_handoff,
 ) -> None:
+    validator(content)
     temporary = f".{path.name}.{secrets.token_hex(8)}.tmp"
-    directory.write_exclusive(temporary, content, 0o600)
+    owned = directory.write_exclusive(temporary, content, 0o600)
     try:
+        if not os.path.samestat(owned, directory.entry_info(temporary)):
+            raise HandoffError("write_verification", f"staging file changed: {directory.path / temporary}")
         directory.replace(temporary, path.name)
-        directory.sync()
-        saved = _read_regular_at(
-            directory,
-            path.name,
-            path,
-            missing_code="missing_handoff",
-            missing_detail="HANDOFF disappeared after write",
+    except BaseException as error:
+        _discard_unpublished(directory, temporary, owned, error)
+        raise
+    directory.sync()
+    saved = _read_regular_at(
+        directory,
+        path.name,
+        path,
+        missing_code="missing_handoff",
+        missing_detail="HANDOFF disappeared after write",
+    )
+    validator(saved)
+    if saved != content:
+        raise HandoffError(
+            "write_verification",
+            "HANDOFF changed before exact readback verification",
         )
-        validator(saved)
-        if saved != content:
-            raise HandoffError(
-                "write_verification",
-                "HANDOFF changed before exact readback verification",
-            )
-    finally:
-        try:
-            directory.unlink(temporary)
-        except FileNotFoundError:
-            pass
 
 
 def _read_handoff_content_locked(
@@ -921,10 +980,10 @@ def _install_operation_document(
     operation_directory: _SafeDirectory,
     path: Path,
     content: str,
-) -> bool:
+) -> os.stat_result:
     name = path.name
     try:
-        operation_directory.write_exclusive(name, content, 0o600)
+        owned = operation_directory.write_exclusive(name, content, 0o600)
     except FileExistsError as error:
         raise HandoffError(
             "operation_collision",
@@ -940,17 +999,14 @@ def _install_operation_document(
             missing_detail=f"operation document disappeared: {path}",
         )
         parse_handoff(saved)
-        if saved != content:
+        if saved != content or not os.path.samestat(owned, operation_directory.entry_info(name)):
             raise HandoffError(
                 "write_verification",
                 "operation document changed before exact readback verification",
             )
-        return True
-    except BaseException:
-        try:
-            operation_directory.unlink(name)
-        except FileNotFoundError:
-            pass
+        return owned
+    except BaseException as error:
+        _discard_unpublished(operation_directory, name, owned, error)
         raise
 
 
@@ -1008,12 +1064,15 @@ def _operation_summaries_locked(
     root: Path,
     state_directory: int,
     router: Router,
+    *,
+    replacement: Handoff | None = None,
 ) -> tuple[dict[str, str], ...]:
     summaries = []
     for operation in router.operations:
-        path, _, current = _read_operation_at(
-            root, state_directory, operation
-        )
+        if replacement is not None and replacement.metadata["Operation"] == operation:
+            path, current = _operation_path(root, operation), replacement
+        else:
+            path, _, current = _read_operation_at(root, state_directory, operation)
         summaries.append(
             {
                 "operation": operation,
@@ -1033,10 +1092,12 @@ def _write_readable_router_locked(
     state_directory: int,
     path: Path,
     router: Router,
+    *,
+    summaries: tuple[dict[str, str], ...] | None = None,
 ) -> str:
-    candidate = render_readable_router(
-        _operation_summaries_locked(root, state_directory, router)
-    )
+    if summaries is None:
+        summaries = _operation_summaries_locked(root, state_directory, router)
+    candidate = render_readable_router(summaries)
     _atomic_write(
         state_directory,
         path,
@@ -1145,7 +1206,7 @@ def begin_handoff(
                 "operation_collision", "operation identity is already registered"
             )
         operation_path = _operation_path(root, operation)
-        created = False
+        created = None
         try:
             with _opened_operation_directory(
                 root, directory, create=True
@@ -1161,22 +1222,26 @@ def begin_handoff(
                 router_path,
                 Router(tuple(sorted((*router.operations, operation)))),
             )
-        except BaseException:
-            if created:
+        except BaseException as error:
+            if created is not None:
                 try:
                     _, actual_router, _ = _read_router_locked(root, directory)
-                except Exception:
+                except Exception as check_error:
                     # A failed check cannot rule out an already published route.
-                    actual_router = None
-                if actual_router is not None and operation not in actual_router.operations:
+                    raise OSError(
+                        f"{error}. Publication unknown, preserved {operation_path}: {check_error}"
+                    ) from error
+                if operation not in actual_router.operations:
                     try:
                         with _opened_operation_directory(
                             root, directory
                         ) as (_, operation_directory):
-                            operation_directory.unlink(operation_path.name)
+                            _discard_unpublished(operation_directory, operation_path.name, created, error)
                             operation_directory.sync()
-                    except FileNotFoundError:
-                        pass
+                    except (HandoffError, OSError) as cleanup:
+                        raise OSError(
+                            f"{error}. Cannot confirm cleanup of {operation_path}: {cleanup}"
+                        ) from error
             raise
         return operation_path, operation
 
@@ -1233,21 +1298,30 @@ def outcome_handoff(
             }
         )
         candidate = _render_active(metadata=metadata, sections=sections)
-        parse_handoff(candidate)
-        _operation_summaries_locked(root, directory, router)
+        summaries = _operation_summaries_locked(
+            root, directory, router, replacement=parse_handoff(candidate)
+        )
         result = _write_operation_at(
             root, directory, operation, candidate
         )
         _write_readable_router_locked(
-            root, directory, router_path, router
+            root, directory, router_path, router, summaries=summaries
         )
         return result
+
+
+def _document_sha256(content: str) -> str:
+    # SafeDirectory decodes UTF-8 bytes directly, without newline conversion.
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def save_handoff(
     project: Path,
     operation: str,
     candidate: Path,
+    *,
+    base_sha256: str | None = None,
+    candidate_sha256: str | None = None,
 ) -> tuple[Path, str]:
     root = _enabled_root(project)
     _operation_suffix(operation)
@@ -1259,9 +1333,13 @@ def save_handoff(
             "invalid_candidate", f"candidate must be {expected}"
         )
     with _locked_local_directory(root) as (_, directory):
-        router_path, router, target, _, current = _registered_operation_locked(
+        router_path, router, target, base, current = _registered_operation_locked(
             root, directory, operation
         )
+        if not base_sha256 or not candidate_sha256:
+            raise HandoffError("missing_save_version", "save requires both SHA-256 digests")
+        if _document_sha256(base) != base_sha256:
+            raise HandoffError("stale_operation", "operation changed since Show")
         with _opened_operation_directory(
             root, directory
         ) as (_, operation_directory):
@@ -1271,6 +1349,7 @@ def save_handoff(
                 candidate,
                 missing_code="missing_candidate",
                 missing_detail=f"candidate is missing: {candidate}",
+                candidate_sha256=candidate_sha256,
             )
         parsed = parse_handoff(content)
         if current.status not in RECOVERABLE_STATUSES:
@@ -1314,30 +1393,80 @@ def save_handoff(
         metadata = dict(parsed.metadata)
         metadata["Updated"] = _timestamp()
         content = _render_active(metadata=metadata, sections=parsed.sections)
-        parse_handoff(content)
-        _operation_summaries_locked(root, directory, router)
+        summaries = _operation_summaries_locked(
+            root, directory, router, replacement=parse_handoff(content)
+        )
         _write_operation_at(root, directory, operation, content)
         _write_readable_router_locked(
-            root, directory, router_path, router
+            root, directory, router_path, router, summaries=summaries
         )
         with _opened_operation_directory(
             root, directory
         ) as (_, operation_directory):
-            operation_directory.unlink(candidate.name)
-            operation_directory.sync()
+            # A different client may have prepared another draft during publication.
+            try:
+                pending = operation_directory.read_bytes(candidate.name)
+            except FileNotFoundError:
+                return target, parsed.status
+            if hashlib.sha256(pending).hexdigest() == candidate_sha256:
+                operation_directory.unlink(candidate.name)
+                operation_directory.sync()
         return target, parsed.status
+
+
+class PartialCleanup(OSError):
+    """The routes were removed, but some files may still exist."""
+
+    def __init__(self, error: Exception, selected: tuple[str, ...], confirmed: int):
+        super().__init__(str(error))
+        self.report = {
+            "unregistered_operations": selected,
+            "removed_operations": selected[:confirmed],
+            "unconfirmed_operations": selected[confirmed:],
+        }
+
+
+def _unregister_and_remove(root: Path, directory, path: Path, router: Router, selected: tuple[str, ...]) -> None:
+    remaining = Router(tuple(op for op in router.operations if op not in selected))
+    try:
+        _write_readable_router_locked(root, directory, path, remaining)
+    except (OSError, HandoffError) as error:
+        try:
+            _, actual, _ = _read_router_locked(root, directory)
+        except (OSError, HandoffError) as check_error:
+            raise OSError(f"{error}. Unregistration unknown for {selected}: {check_error}") from error
+        if actual == remaining:
+            raise PartialCleanup(error, selected, 0) from error
+        raise
+    confirmed = 0
+    try:
+        with _opened_operation_directory(root, directory) as (_, documents):
+            for operation in selected:
+                for name in (operation_candidate_filename(operation), operation_filename(operation)):
+                    try:
+                        documents.unlink(name)
+                    except FileNotFoundError:
+                        pass
+                documents.sync()
+                confirmed += 1
+    except (OSError, HandoffError) as error:
+        raise PartialCleanup(error, selected, confirmed) from error
 
 
 def finish_handoff(
     project: Path,
     operation: str | None = None,
 ) -> Path:
+    return _finish_operation(project, operation)[0]
+
+
+def _finish_operation(project: Path, operation: str | None) -> tuple[Path, tuple[str, ...]]:
     root = _enabled_root(project)
     with _locked_local_directory(root) as (_, directory):
         path, router, _ = _read_router_locked(root, directory)
         if operation is None:
             if not router.operations:
-                return path
+                return path, ()
             if len(router.operations) > 1:
                 raise HandoffError(
                     "operation_selection_required",
@@ -1346,30 +1475,8 @@ def finish_handoff(
             operation = router.operations[0]
         _registered_operation_locked(root, directory, operation)
 
-        remaining = tuple(
-            current
-            for current in router.operations
-            if current != operation
-        )
-        _write_readable_router_locked(
-            root,
-            directory,
-            path,
-            Router(remaining),
-        )
-        with _opened_operation_directory(
-            root, directory
-        ) as (_, operation_directory):
-            for name in (
-                operation_candidate_filename(operation),
-                operation_filename(operation),
-            ):
-                try:
-                    operation_directory.unlink(name)
-                except FileNotFoundError:
-                    pass
-            operation_directory.sync()
-        return path
+        _unregister_and_remove(root, directory, path, router, (operation,))
+        return path, (operation,)
 
 
 def cleanup_handoffs(
@@ -1390,35 +1497,12 @@ def cleanup_handoffs(
             return path, ()
 
         removed = tuple(selected)
-        remaining = tuple(
-            operation
-            for operation in router.operations
-            if operation not in removed
-        )
-        _write_readable_router_locked(
-            root,
-            directory,
-            path,
-            Router(remaining),
-        )
-        with _opened_operation_directory(
-            root, directory
-        ) as (_, operation_directory):
-            for operation in removed:
-                for name in (
-                    operation_candidate_filename(operation),
-                    operation_filename(operation),
-                ):
-                    try:
-                        operation_directory.unlink(name)
-                    except FileNotFoundError:
-                        pass
-            operation_directory.sync()
+        _unregister_and_remove(root, directory, path, router, removed)
         return path, removed
 
 
 def _print(value: object) -> None:
-    print(json.dumps(value, ensure_ascii=False, sort_keys=True))
+    print(json.dumps(value, sort_keys=True))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1431,19 +1515,22 @@ def main(argv: list[str] | None = None) -> int:
     finish = commands.add_parser("finish")
     finish.add_argument("project", nargs="?", default=".", type=Path)
     finish.add_argument("operation", nargs="?")
-    cleanup = commands.add_parser("cleanup")
+    cleanup = commands.add_parser("cleanup", allow_abbrev=False)
     cleanup.add_argument("project", nargs="?", default=".", type=Path)
     cleanup.add_argument("--all", dest="all_operations", action="store_true")
-    save = commands.add_parser("save")
+    save = commands.add_parser("save", allow_abbrev=False)
     save.add_argument("project", type=Path)
     save.add_argument("operation")
     save.add_argument("candidate", type=Path)
-    begin = commands.add_parser("begin")
+    save.add_argument("--base-sha256", required=True)
+    save.add_argument("--candidate-sha256", required=True)
+    begin = commands.add_parser("begin", allow_abbrev=False)
     begin.add_argument("project", type=Path)
     begin.add_argument("flow")
     begin.add_argument("origin", choices=("local", "shared"))
     begin.add_argument("flow_identity")
-    begin.add_argument("input")
+    begin.add_argument("input", nargs="?")
+    begin.add_argument("--input-stdin", action="store_true")
     begin.add_argument("--summary")
     begin.add_argument("--expected-write", action="append", default=[])
     outcome = commands.add_parser("outcome")
@@ -1497,18 +1584,12 @@ def main(argv: list[str] | None = None) -> int:
                     "status": status,
                     "recovery_only": status != "idle",
                     "content": content,
+                    "document_sha256": _document_sha256(content),
                 }
             )
         elif args.command == "finish":
-            _print(
-                {
-                    "path": str(
-                        finish_handoff(args.project, args.operation)
-                    ),
-                    "status": "finished",
-                    "operation": args.operation,
-                }
-            )
+            path, removed = _finish_operation(args.project, args.operation)
+            _print({"path": str(path), "status": "finished", "removed_operations": removed})
         elif args.command == "cleanup":
             path, removed = cleanup_handoffs(
                 args.project, all_operations=args.all_operations
@@ -1522,16 +1603,27 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "save":
             path, status = save_handoff(
-                args.project, args.operation, args.candidate
+                args.project, args.operation, args.candidate,
+                base_sha256=args.base_sha256, candidate_sha256=args.candidate_sha256,
             )
             _print({"path": str(path), "status": status})
         elif args.command == "begin":
+            if args.input_stdin == (args.input is not None):
+                raise HandoffError("invalid_input", "provide either input or --input-stdin")
+            value = args.input
+            if args.input_stdin:
+                try:
+                    value = sys.stdin.buffer.read().decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise HandoffError("invalid_input", "input must be valid UTF-8") from error
+            if not value.strip():
+                raise HandoffError("empty_input", "input must not be empty")
             path, operation = begin_handoff(
                 args.project,
                 args.flow,
                 args.origin,
                 args.flow_identity,
-                args.input,
+                value,
                 summary=args.summary,
                 expected_writes=tuple(args.expected_write),
             )
@@ -1571,11 +1663,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             _print({"path": str(path), "status": args.status})
         return 0
+    except PartialCleanup as error:
+        print(json.dumps({"error": "partial_cleanup", "detail": str(error), **error.report}), file=sys.stderr)
+        return 2
     except (HandoffError, OSError) as error:
-        code = error.code if isinstance(error, HandoffError) else "handoff_io_error"
+        code = error.code if isinstance(error, (HandoffError, CONFIG.ConfigError)) else "handoff_io_error"
         detail = error.detail if isinstance(error, HandoffError) else str(error)
         print(
-            json.dumps({"error": code, "detail": detail}, ensure_ascii=False),
+            json.dumps({"error": code, "detail": detail}),
             file=sys.stderr,
         )
         return 2

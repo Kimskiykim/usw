@@ -8,6 +8,35 @@ ROOT = Path(__file__).parents[1]
 
 
 class PackageLayoutTests(unittest.TestCase):
+    def test_text_flow_spec_keeps_cli_boundary_tokens(self):
+        spec = (ROOT / "openspec/specs/text-flow-execution/spec.md").read_text(encoding="utf-8")
+        requirement = spec.split("### Requirement: CLI отделяет options от буквального input", 1)[1].split("### Requirement:", 1)[0]
+        for token in ("`--`", "`--origin`", "`--experimental-structured`"):
+            self.assertIn(token, requirement)
+
+    def test_install_preflight_spec_preserves_overlap_and_force_contract(self):
+        primary = ROOT / "openspec/specs/component-installation/spec.md"
+        delta = ROOT / "openspec/changes/reject-overlapping-install-targets/specs/component-installation/spec.md"
+        spec = (delta if delta.is_file() else primary).read_text(encoding="utf-8")
+        section = spec.split("### Requirement: Preflight предшествует изменению установки", 1)[1].split("\n### Requirement:", 1)[0]
+        normalized = " ".join(section.split())
+        for token in ("`install.sh`", "`SKILL.md`", "`--force`", "target", "legacy",
+                      "выбранных агентов", "без канонизации", "повторные активации",
+                      "`QWEN_HOME`", "`CLAUDE_HOME`", "`${HOME}/.agents`"):
+            self.assertIn(token, normalized)
+        for scenario in ("Общий пустой каталог Qwen и Claude без force",
+                         "Обычная установка в разные назначения", "Общий каталог с force",
+                         "Совпадает назначение невыбранного агента",
+                         "Совпадает только набор skills Qwen и Codex"):
+            self.assertIn("#### Scenario: " + scenario, section)
+
+    def test_input_preflight_example_contains_both_stop_statuses(self):
+        recipe = (ROOT / "skills/usw-create-flow/references/recipes/input-preflight.md").read_text(encoding="utf-8")
+        example = recipe.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+        self.assertIn("GATE", example)
+        self.assertIn("`decision_required`", example)
+        self.assertIn("`blocked`", example)
+
     def test_shipped_flow_entrypoints_have_canonical_frontmatter(self):
         flows = ROOT / "usw/flows"
         paths = list(flows.glob("*.md")) + list(flows.glob("*/FLOW.md"))
@@ -17,7 +46,7 @@ class PackageLayoutTests(unittest.TestCase):
                 continue
             with self.subTest(path=path):
                 name = path.parent.name if path.name == "FLOW.md" else path.stem
-                content = path.read_text()
+                content = path.read_text(encoding="utf-8")
                 self.assertRegex(content, rf"\A---\nname: {re.escape(name)}\ndescription: [^\n]+\n---\n")
         for path in (flows / "examples").glob("*.md"):
             template = ROOT / "skills/usw-initialize-project/templates/flows/examples" / path.name
@@ -209,7 +238,7 @@ class PackageLayoutTests(unittest.TestCase):
             "`<name>.md`",
             "`<name>/FLOW.md`",
             "`ambiguous_flow_layout`",
-            "`resolve`",
+            "inspect --origin <origin> <project> <shared-root> <name>",
         ):
             self.assertIn(fragment, skill)
 
@@ -277,6 +306,16 @@ class PackageLayoutTests(unittest.TestCase):
                 self.assertTrue(content.startswith(f"# {name}"))
 
         self.assertIn("references/recipes.md", skill)
+
+    def test_subagent_review_gate_has_contract_tokens(self):
+        recipe = (
+            ROOT / "skills/usw-create-flow/references/recipes/subagent-review.md"
+        ).read_text(encoding="utf-8")
+        example = recipe.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+        gate = example.split("GATE ", 1)[1]
+        for token in ("`approve`", "`reject`", "`decision_required`"):
+            with self.subTest(token=token):
+                self.assertIn(token, gate)
 
     def test_external_event_wait_distinguishes_handoff_and_manual_reentry(self):
         recipe = (
@@ -390,10 +429,10 @@ class PackageLayoutTests(unittest.TestCase):
             "`executable-with-risks`",
             "`not-executable`",
             "`insufficient-data`",
-            "Terminal paths",
-            "Dependencies",
-            "Findings",
-            "Scenario trace",
+            "## Пути завершения",
+            "## Зависимости",
+            "## Находки",
+            "## Трасса сценария",
             "`blocking`",
             "`risk`",
             "`confirmed`",

@@ -19,7 +19,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
-from typing import Any
+from typing import Any, Callable
+import unicodedata
 
 
 FORMAT = "repo-sync-text-v1"
@@ -60,13 +61,89 @@ def git_output(repo: Path, args: list[str]) -> str:
     result = run_git(repo, args)
     if result.returncode:
         raise RepoSyncError(result.stderr.decode("utf-8", "replace").strip() or "git command failed")
-    return result.stdout.decode("utf-8", "replace").strip()
+    # A Git path may itself end in spaces or newlines.
+    return os.fsdecode(result.stdout.removesuffix(b"\n"))
 
 
 def require_git_repo(repo: Path) -> Path:
     if not repo.exists():
         raise RepoSyncError(f"Repository path does not exist: {repo}")
     return Path(git_output(repo, ["rev-parse", "--show-toplevel"])).resolve()
+
+
+def check_output_paths(args: argparse.Namespace) -> None:
+    # Even absent outputs can alias each other on a case-insensitive volume.
+    def key(path: Path) -> Path:
+        return Path(unicodedata.normalize("NFC", str(path)).casefold()) if sys.platform == "darwin" else path
+
+    def overlaps(left: Path, right: Path) -> bool:
+        return left.is_relative_to(right) or right.is_relative_to(left)
+
+    metadata: set[Path] = set()
+
+    def root(field: str) -> Path | None:
+        repo = getattr(args, field, None)
+        if repo is None:
+            return None
+        try:
+            worktree = require_git_repo(repo.resolve())
+        except RepoSyncError:
+            # Keep diagnostics for invalid repositories on a separate report path.
+            return repo.resolve()
+        for option in ("--absolute-git-dir", "--git-common-dir"):
+            directory = git_output(worktree, ["rev-parse", option])
+            metadata.add(key((worktree / directory).resolve()))
+        return worktree
+
+    paths = {}
+    if hasattr(args, "bundle"):
+        paths["bundle"] = key(args.bundle.resolve())
+    target, source = root("target_repo"), root("source_repo")
+    for field in ("report", "output", "replacement_output"):
+        path = getattr(args, field, None)
+        if path is None:
+            continue
+        flag = "--" + field.replace("_", "-")
+        resolved = path.parent.resolve() / path.name
+        if resolved.is_symlink() or resolved.exists():
+            raise RepoSyncError(f"{flag} already exists: {path}")
+        name = key(resolved)
+        if any(name.is_relative_to(directory) for directory in metadata):
+            raise RepoSyncError(f"{flag} must be outside Git metadata: {path}")
+        if target is not None and name.is_relative_to(key(target)):
+            raise RepoSyncError(f"{flag} must be outside the target worktree: {path}")
+        if source is not None and name.is_relative_to(key(source)):
+            relative = name.relative_to(key(source))
+            tracked = run_git(source, ["ls-files", "-z", "--with-tree=HEAD"])
+            if ".git" in relative.parts or tracked.returncode or any(
+                overlaps(relative, key(Path(os.fsdecode(item)))) for item in tracked.stdout.split(b"\0") if item
+            ):
+                raise RepoSyncError(f"{flag} conflicts with the source repository: {path}")
+        for other, previous in paths.items():
+            if overlaps(name, previous):
+                raise RepoSyncError(f"{flag} conflicts with {other}: {path}")
+        paths[flag] = name
+        setattr(args, field, resolved)
+
+
+def run_reported(
+    args: argparse.Namespace, command: Callable[[argparse.Namespace], dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not hasattr(args, "report"):
+        return command(args)
+    result = None
+    try:
+        check_output_paths(args)
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        with args.report.open("x", encoding="utf-8") as stream:
+            result = command(args)
+            stream.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    except (OSError, RuntimeError, RepoSyncError) as exc:
+        print(f"Cannot create --report {args.report}: {exc}", file=sys.stderr)
+        if result is not None and result.get("real_target_modified"):
+            print(json.dumps(result, sort_keys=True), file=sys.stderr)
+        return None
+    return result
 
 
 def git_path(repo: Path, name: str) -> Path:
@@ -325,8 +402,11 @@ def tracked_worktree_mismatches(repo: Path) -> list[str]:
     return sorted(mismatches)
 
 
-def is_dirty(repo: Path) -> bool:
-    return bool(git_output(repo, ["status", "--porcelain"]))
+def is_dirty(repo: Path, *, reserved_report: Path | None = None) -> bool:
+    args = ["--no-optional-locks", "status", "--porcelain"]
+    if reserved_report is not None and reserved_report.is_relative_to(repo):
+        args.extend(["--", ".", f":(exclude,literal){reserved_report.relative_to(repo).as_posix()}"])
+    return bool(git_output(repo, args))
 
 
 def read_state(path: Path) -> dict[str, Any]:
@@ -622,13 +702,13 @@ def read_bundle(path: Path) -> tuple[dict[str, Any], bytes]:
     return parse_payload(decode_payload(decode_transport_text(path.read_bytes())))
 
 
-def export_command(args: argparse.Namespace) -> int:
+def export_patch(args: argparse.Namespace, *, reserved_report: Path | None = None) -> tuple[str, bool]:
     if args.all and args.path:
         raise RepoSyncError("--all and --path cannot be used together")
     if not args.full and not args.all and not args.path:
         raise RepoSyncError("Incremental export requires at least one --path; use --all only after full diff review")
     repo = require_git_repo(args.repo.resolve())
-    output = args.output.resolve()
+    output = args.output.resolve() if args.overwrite else args.output.parent.resolve() / args.output.name
     if output.suffix != ".sync":
         raise RepoSyncError("Output file must use the .sync extension")
     if output.exists() and not args.overwrite:
@@ -652,7 +732,9 @@ def export_command(args: argparse.Namespace) -> int:
         if is_dirty(target_repo):
             raise RepoSyncError(f"Target worktree must be clean: {target_repo}")
         target = {"id": args.target_id, "expected_head": git_output(target_repo, ["rev-parse", "HEAD^{commit}"])}
-    dirty = is_dirty(repo)
+    dirty = is_dirty(repo, reserved_report=reserved_report)
+    if dirty and reserved_report is not None:
+        raise RepoSyncError(f"Source worktree changed during export: {repo}")
     generated_at = datetime.now(timezone.utc).isoformat()
     patch_sha256 = hashlib.sha256(patch).hexdigest()
     manifest = {
@@ -675,7 +757,8 @@ def export_command(args: argparse.Namespace) -> int:
         "note": "Validate against the recorded internal baseline before human transfer.",
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(encode_payload(build_payload(manifest, patch)), encoding="utf-8")
+    with output.open("w" if args.overwrite else "x", encoding="utf-8") as stream:
+        stream.write(encode_payload(build_payload(manifest, patch)))
     if not args.no_update_state:
         state_path = (repo / args.state_file).resolve()
         state = read_state(state_path)
@@ -686,7 +769,12 @@ def export_command(args: argparse.Namespace) -> int:
             "updated_at": generated_at,
         }
         write_state(state_path, state)
-    print(f"Exported {len(patch)} patch bytes from {base}..{head} into {output}")
+    return f"Exported {len(patch)} patch bytes from {base}..{head} into {output}", dirty
+
+
+def export_command(args: argparse.Namespace) -> int:
+    message, dirty = export_patch(args)
+    print(message)
     if dirty:
         print("warning: source worktree has uncommitted changes; they were not included", file=sys.stderr)
     return 0

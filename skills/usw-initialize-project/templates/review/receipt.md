@@ -11,9 +11,28 @@
 - Evidence IDs or observed verification: {{evidence_or_verification}}
 - Findings: {{findings_or_none}}
 
-<!-- For a task subject only, add Artifact model and Contract identity. -->
-<!-- For a v1 task only, also add Product source identity. -->
-<!-- For a transition gate only, add Sender and Receiver; Receiver owns the receipt. -->
+<!--
+На каждую попытку создать новую квитанцию. Добавлять поля по предмету ревью.
+
+Для task с Artifact model: v1 указать Artifact model, Contract identity
+(текущая Contract revision из task.md), Product source identity
+(вычисленный USW-SOURCE-V1 для проверенной версии) и фактические Evidence IDs.
+Сверить ревизию и источник у каждой записи. Не утверждать готовность
+при пропуске, устаревшем доказательстве или неподтверждённом результате.
+
+Для task с Artifact model: legacy указать Artifact model и Contract identity
+(sha256: и SHA-256 исходных байтов task.md). Дать ссылки на наблюдавшиеся
+проверки. Не дописывать Contract revision, Product source identity и ID v1.
+Для change и refinement опустить поля задачи.
+
+Только для Gate: transition добавить Sender и Receiver. Owner role — Receiver.
+Для Gate: internal оставить текущую роль без Sender и Receiver.
+
+Ссылаться на единый источник через [описание](относительный-путь).
+В таблице ниже отсортировать проверенные артефакты по пути от корня проекта.
+Включить каждый источник, для задачи также task.md. Сверить SHA-256 исходных
+байтов каждого файла. Не дублировать полные тексты или выдумывать значения.
+-->
 
 ## Reviewed artifact identities
 

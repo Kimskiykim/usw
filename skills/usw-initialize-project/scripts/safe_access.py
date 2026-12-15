@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os
 import stat
-from pathlib import Path, PurePath
+from pathlib import Path
 
 try:  # POSIX only.
     import fcntl
@@ -77,11 +77,49 @@ class SafeDirectory:
     def __init__(self, path: Path) -> None:
         self.path = path
 
+    def entry_info(self, name: str) -> os.stat_result:
+        return os.lstat(self.path / require_simple_name(name))
+
+    def entry_mode(self, name: str) -> int | None:
+        try:
+            return self.entry_info(name).st_mode
+        except FileNotFoundError:
+            return None
+
     def close(self) -> None:
         return None
 
     def read_text(self, name: str) -> str:
         return self.read_bytes(name).decode("utf-8")
+
+    def _write_created(self, name: str, descriptor: int, content: str, mode: int | None) -> os.stat_result:
+        """Only an exclusive open transfers ownership of a new file to this writer."""
+        owned = None
+        try:
+            try:
+                owned = os.fstat(descriptor)
+                if mode is not None and hasattr(os, "fchmod"):
+                    os.fchmod(descriptor, mode)
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n", closefd=False) as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        except BaseException as error:
+            try:
+                current = self.entry_info(name)
+                if owned is None or not os.path.samestat(owned, current):
+                    raise OSError("file identity changed or unavailable")
+                self.unlink(name)
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup:
+                raise OSError(
+                    f"{error}. Could not clean up incomplete file {self.path / name}: {cleanup}"
+                ) from error
+            raise
+        return owned
 
 
 class DescriptorDirectory(SafeDirectory):
@@ -99,6 +137,10 @@ class DescriptorDirectory(SafeDirectory):
         super().__init__(path)
         self.descriptor = descriptor
 
+    @property
+    def identity(self) -> os.stat_result:
+        return os.fstat(self.descriptor)
+
     def child_directory(self, name: str) -> "DescriptorDirectory":
         descriptor = os.open(
             require_simple_name(name), self.DIRECTORY_FLAGS, dir_fd=self.descriptor
@@ -109,15 +151,10 @@ class DescriptorDirectory(SafeDirectory):
             raise NotADirectoryError(f"not a directory: {child.path}")
         return child
 
-    def entry_mode(self, name: str) -> int | None:
-        try:
-            return os.stat(
-                require_simple_name(name),
-                dir_fd=self.descriptor,
-                follow_symlinks=False,
-            ).st_mode
-        except FileNotFoundError:
-            return None
+    def entry_info(self, name: str) -> os.stat_result:
+        return os.stat(
+            require_simple_name(name), dir_fd=self.descriptor, follow_symlinks=False
+        )
 
     def read_bytes(self, name: str) -> bytes:
         descriptor = os.open(
@@ -137,18 +174,13 @@ class DescriptorDirectory(SafeDirectory):
     def remove_directory(self, name: str) -> None:
         os.rmdir(require_simple_name(name), dir_fd=self.descriptor)
 
-    def write_exclusive(self, name: str, content: str, mode: int | None) -> None:
+    def write_exclusive(self, name: str, content: str, mode: int | None) -> os.stat_result:
         # None uses ordinary creation permissions; explicit modes are preserved.
         descriptor = os.open(
             require_simple_name(name), self.EXCLUSIVE_FLAGS,
             0o644 if mode is None else mode, dir_fd=self.descriptor,
         )
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            if mode is not None:
-                os.fchmod(handle.fileno(), mode)
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
+        return self._write_created(name, descriptor, content, mode)
 
     def replace(self, source: str, target: str) -> None:
         os.replace(
@@ -169,18 +201,16 @@ class DescriptorDirectory(SafeDirectory):
 
 
 class PathnameDirectory(SafeDirectory):
+    def __init__(self, path: Path, info: os.stat_result | None = None) -> None:
+        super().__init__(path)
+        self.identity = info if info is not None else reject_link(path)
+
     def child_directory(self, name: str) -> "PathnameDirectory":
         path = self.path / require_simple_name(name)
         info = reject_link(path)
         if not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError(f"not a directory: {path}")
-        return PathnameDirectory(path)
-
-    def entry_mode(self, name: str) -> int | None:
-        try:
-            return os.lstat(self.path / require_simple_name(name)).st_mode
-        except FileNotFoundError:
-            return None
+        return PathnameDirectory(path, info)
 
     def read_bytes(self, name: str) -> bytes:
         path = self.path / require_simple_name(name)
@@ -196,18 +226,13 @@ class PathnameDirectory(SafeDirectory):
     def remove_directory(self, name: str) -> None:
         os.rmdir(self.path / require_simple_name(name))
 
-    def write_exclusive(self, name: str, content: str, mode: int | None) -> None:
+    def write_exclusive(self, name: str, content: str, mode: int | None) -> os.stat_result:
         path = self.path / require_simple_name(name)
         descriptor = os.open(
             path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
             0o644 if mode is None else mode,
         )
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            if mode is not None and hasattr(os, "fchmod"):
-                os.fchmod(handle.fileno(), mode)
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
+        return self._write_created(name, descriptor, content, mode)
 
     def replace(self, source: str, target: str) -> None:
         os.replace(
@@ -231,30 +256,7 @@ def open_safe_directory(path: Path) -> SafeDirectory:
         info = reject_link(path)
         if not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError(f"not a directory: {path}")
-        return PathnameDirectory(path)
+        return PathnameDirectory(path, info)
 
     descriptor = os.open(path, DescriptorDirectory.DIRECTORY_FLAGS)
     return DescriptorDirectory(path, descriptor)
-
-
-def traverse(root: SafeDirectory, relative: PurePath) -> SafeDirectory:
-    """Walk one contained relative path, one checked component at a time.
-
-    The caller owns closing the returned directory. Intermediate directories are
-    closed as the walk proceeds, so a failure part-way leaks nothing.
-    """
-
-    current = root
-    opened: SafeDirectory | None = None
-    try:
-        for part in relative.parts:
-            child = current.child_directory(part)
-            if opened is not None:
-                opened.close()
-            opened = child
-            current = child
-        return opened if opened is not None else root
-    except BaseException:
-        if opened is not None:
-            opened.close()
-        raise

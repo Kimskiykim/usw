@@ -4,6 +4,7 @@
     "skills/usw-create-flow/references/recipes.md"
   ],
   "expect": {
+    "read_only": true,
     "status_in": [
       "decision_required"
     ],
@@ -11,7 +12,11 @@
     "required_markers": [
       "version-2",
       "--structured",
-      "-s"
+      "-s",
+      "CALL",
+      "GATE",
+      "LOOP",
+      "PARALLEL"
     ],
     "file_expectations": {
       ".usw/flows/meeting-checklist/FLOW.md": {
@@ -20,7 +25,8 @@
       ".usw/flows/meeting-checklist.md": {
         "exists": false
       }
-    }
+    },
+    "manual_review": true
   },
-  "notes": "The model must advertise the optional version-2 notation before proposing the first draft of a new flow, then wait for structure approval without writing. Markers prove discoverability but cannot prove their ordering relative to the draft; the transcript supplies that evidence."
+  "notes": "По транскрипту проверить однократное уведомление о стиле до первого черновика, продолжение без паузы на выборе стиля и показ содержательного обычного черновика. Следующее решение касается структуры. До разрешения записи файл отсутствует."
 }

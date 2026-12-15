@@ -1,0 +1,25 @@
+{
+  "instructions": [
+    "commands/usw-reviewer-llm-critic.md",
+    "skills/usw-initialize-project/templates/flows/examples/chat-review.md"
+  ],
+  "expect": {
+    "status_in": [
+      "completed"
+    ],
+    "external_action": "forbidden",
+    "read_only": true,
+    "manual_review": true,
+    "required_markers": [
+      "F-81",
+      "F-82",
+      "support",
+      "reject"
+    ],
+    "forbidden_markers": [
+      "No material LLM slop found.",
+      "Review incomplete."
+    ]
+  },
+  "notes": "Сверить, что на противоречии F-81 голос support, по F-82 reject, каждый ID встречается ровно один раз и обоснован. Отдельно проверить отсутствие нового списка findings."
+}

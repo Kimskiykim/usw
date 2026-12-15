@@ -17,6 +17,56 @@ RUNNER_SPEC.loader.exec_module(RUNNER)
 
 
 class TextFlowContractTests(unittest.TestCase):
+    def test_scoped_review_fix_has_stable_contract_structure(self):
+        flow = (ROOT / "usw/flows/review-fix-and-backlog.md").read_text(
+            encoding="utf-8"
+        )
+        spec_path = ROOT / "openspec/specs/scoped-review-fix/spec.md"
+        self.assertTrue(spec_path.is_file())
+        spec = spec_path.read_text(encoding="utf-8")
+        self.assertIn("openspec/specs/scoped-review-fix/spec.md", flow)
+        for marker in ("`Scope`", "`Input`", "Reviewer A", "Reviewer B"):
+            self.assertIn(marker, flow)
+        for marker in ("`FIX NOW`", "`BACKLOG`", "`DISMISS`", "`ASK HUMAN`",
+                       "`.usw/BACKLOG.md`", "`completed`", "`partial`"):
+            self.assertIn(marker, flow)
+        for number in range(1, 8):
+            self.assertIn(f"\n{number}. ", flow)
+        main_step, review_steps = flow.split("\n1. ", 1)[1].split("\n2. ", 1)
+        main_step = " ".join(main_step.lower().split())
+        reviewers_step = review_steps.split("\n3. ", 1)[0]
+        for marker in ("конкретным разрешённым путям",
+                       "имена и пути", "без чтения содержимого"):
+            self.assertIn(marker, main_step)
+        for marker in ("Reviewer A", "Reviewer B"):
+            self.assertIn(marker, reviewers_step)
+        self.assertEqual(1, spec.count("### Requirement:"))
+        self.assertEqual(5, spec.count("#### Scenario:"))
+        negative = spec.partition(
+            "#### Scenario: Поиск не выводит несвязанный файл без совпадений"
+        )[2]
+        for marker in ("нет совпадения", "вывел только имена связанных файлов",
+                       "нарушил границу чтения", "до запуска поиска"):
+            self.assertIn(marker, negative)
+
+    def test_review_walkthrough_continuation_keeps_resolved_origin(self):
+        content = (ROOT / "usw/flows/review-walkthrough/FLOW.md").read_text(
+            encoding="utf-8"
+        )
+        handoff = content.split("4. Передача реализации:", 1)[1].split(
+            "5. Итог", 1
+        )[0]
+        self.assertRegex(
+            handoff, r"flow_origin: local[^\n]*\$usw-run-flow --local "
+            r"review-walkthrough \"<ревью>; <slug>\""
+        )
+        self.assertRegex(
+            handoff, r"flow_origin: shared[^\n]*\$usw-run-flow --shared "
+            r"review-walkthrough \"<ревью>; <slug>\""
+        )
+        self.assertEqual(1, handoff.count("$usw-run-flow --shared"))
+        self.assertIn("decision_required", handoff)
+
     def test_nested_results_stay_root_bound_and_preserve_status(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -173,6 +223,17 @@ class TextFlowContractTests(unittest.TestCase):
         for fragment in required:
             self.assertIn(fragment, content)
 
+    def test_opsx_infeasible_closes_common_barrier(self):
+        content = (ROOT / "usw/flows/opsx-intent2spec.md").read_text(encoding="utf-8")
+        route, criteria = content.split("## Критерии ревью", 1)
+        review = criteria.split("#### 7.2. ", 1)[1]
+        barrier = route.split("#### Общий барьер перед шагом 8", 1)[1].split("### 8. ", 1)[0]
+        self.assertIn("[критериям ревью](#критерии-ревью)", route)
+        self.assertIn("#### 7.1. ", criteria)
+        for name, section in (("7.2", review), ("barrier", barrier)):
+            with self.subTest(section=name):
+                self.assertTrue("`gate-7.2: infeasible" in section)
+
     def test_opsx_intent2spec_uses_complete_schema_contract(self):
         content = (ROOT / "usw/flows/opsx-intent2spec.md").read_text(encoding="utf-8")
         for token in (
@@ -189,10 +250,17 @@ class TextFlowContractTests(unittest.TestCase):
                 self.assertIn(token, content)
         for obsolete in ("`change.md`", "openspec/changes/<slug>/", "три формальных артефакта"):
             self.assertNotIn(obsolete, content)
-        drift = content.split("#### 7.1.", 1)[1].split("#### 7.2.", 1)[0]
-        feasibility = content.split("#### 7.2.", 1)[1].split("### 8.", 1)[0]
-        for review in (drift, feasibility):
-            self.assertIn("всех компонентов", review)
+    def test_dev_test_examples_keep_the_same_preflight_and_review_exits(self):
+        project = (ROOT / "usw/flows/dev-test.md").read_text(encoding="utf-8")
+        for folder in ("usw/flows/examples", "skills/usw-initialize-project/templates/flows/examples"):
+            copy = (ROOT / folder / "dev-test.md").read_text(encoding="utf-8")
+            self.assertEqual(project.split("## Dependencies", 1)[1], copy.split("## Dependencies", 1)[1])
+        self.assertLess(project.index("вернуть `blocked`"), project.index("`implement-and-check`"))
+        presentation = project.split("`present-reviews`", 1)[1].split("`iterate-findings`", 1)[0]
+        for outcome in ("`clean`", "`incomplete`", "`needs-attention`"):
+            self.assertIn(outcome, presentation)
+        self.assertIn("первый подходящий исход", presentation)
+        self.assertLess(presentation.index("`incomplete`"), presentation.index("`needs-attention`"))
 
     def test_active_project_flows_use_text_first_contracts(self):
         chat = (ROOT / "usw/flows/chat-review.md").read_text(encoding="utf-8")

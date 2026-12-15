@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -33,6 +34,12 @@ def legacy_operation_shape(content: str) -> str:
 
 class HandoffStateTests(unittest.TestCase):
     identity = "usw-markdown:shared:" + "a" * 64
+
+    def save_versions(self, path, candidate):
+        return {
+            "base_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "candidate_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+        }
 
     def initialize(self, directory: str, *, enabled: bool = True) -> tuple[Path, Path]:
         project = Path(directory)
@@ -121,7 +128,11 @@ class HandoffStateTests(unittest.TestCase):
                 before = [p.read_bytes() for p in paths]
                 with self.assertRaisesRegex(HANDOFF.HandoffError, "invalid_handoff"):
                     if action == "save":
-                        HANDOFF.save_handoff(project, operation, candidate)
+                        HANDOFF.save_handoff(
+                            project, operation, candidate,
+                            base_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                            candidate_sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                        )
                     else:
                         HANDOFF.outcome_handoff(
                             project, "paused", operation=operation, done="Checked one file.",
@@ -427,6 +438,35 @@ class HandoffStateTests(unittest.TestCase):
                     self.assertEqual(item["started"], item["updated"])
                     self.assertTrue(Path(item["path"]).is_file())
 
+    def test_handoff_json_in_restricted_output_encoding(self):
+        with tempfile.TemporaryDirectory(prefix="путь") as raw:
+            project, _ = self.initialize(raw)
+            _, operation = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "сверить")
+            for encoding in ("ascii", "cp1252"):
+                env = dict(os.environ, PYTHONIOENCODING=encoding)
+                command = [sys.executable, SCRIPT, "show", project]
+                result = subprocess.run([*command, operation], capture_output=True, env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("сверить", json.loads(result.stdout)["content"])
+                result = subprocess.run([*command, "нет"], capture_output=True, env=env)
+                self.assertEqual(2, result.returncode)
+                self.assertIn("error", json.loads(result.stderr))
+
+    def test_json_line_separators_round_trip_input_digest_and_workspace(self):
+        for ch in ("\u0085", "\u2028", "\u2029"):
+            with self.subTest(ch=ord(ch)), tempfile.TemporaryDirectory() as raw:
+                project, _ = self.initialize(raw)
+                text = f"а{ch}б\\u2028"
+                path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity,
+                                                text, expected_writes=(text,))
+                _, content, _ = HANDOFF.read_handoff(project, op)
+                self.assertNotIn(ch, content)
+                parsed = HANDOFF.parse_handoff(content)
+                self.assertEqual(text, json.loads(parsed.sections["Input"]))
+                self.assertEqual("sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+                                 parsed.metadata["Input digest"])
+                self.assertEqual((text,), HANDOFF._parse_workspace(parsed.sections["Workspace"])[1])
+
     def test_begin_binds_origin_flow_and_exact_input(self):
         with tempfile.TemporaryDirectory() as directory:
             project, handoff = self.initialize(directory)
@@ -615,6 +655,109 @@ class HandoffStateTests(unittest.TestCase):
         self.assertLessEqual(len(summary), 120)
         self.assertNotIn("\n", summary)
         self.assertTrue(summary.startswith("Review authentication carefully"))
+
+    def test_outcome_reads_neighbors_once_and_verifies_published_bytes(self):
+        for count in (1, 50, 250):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as raw:
+                project, router = self.initialize(raw)
+                folder = router.parent / "handoffs"
+                folder.mkdir()
+                operations = []
+                for i in range(count):
+                    content = HANDOFF.render_begin("review", "shared", self.identity, f"task {i}")
+                    op = HANDOFF.parse_handoff(content).metadata["Operation"]
+                    operations.append(op)
+                    (folder / HANDOFF.operation_filename(op)).write_bytes(content.encode())
+                router.write_bytes(HANDOFF.render_router(operations).encode())
+                with mock.patch.object(HANDOFF, "_read_regular_at", wraps=HANDOFF._read_regular_at) as read:
+                    HANDOFF.outcome_handoff(project, "completed", operation=op, done="done",
+                                            position="done", next_action="none", blocker="none")
+                names = [call.args[1] for call in read.call_args_list if call.args[1] != "HANDOFF.md"]
+                expected = [HANDOFF.operation_filename(item) for item in operations]
+                self.assertEqual(count + 1, len(names))
+                self.assertCountEqual([*expected, HANDOFF.operation_filename(op)], names)
+                published = router.read_bytes()
+                self.assertEqual("completed", HANDOFF.read_handoff(project, op)[2])
+                HANDOFF.discover_handoffs(project)
+                self.assertEqual(published, router.read_bytes())
+
+    def test_bad_neighbor_identified_and_recovered_without_dropping_routes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project, router = self.initialize(raw)
+            good_path, good = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "first")
+            bad_path, bad = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "second")
+            backup = bad_path.read_bytes()
+            def outcome():
+                HANDOFF.outcome_handoff(project, "paused", operation=good, done="done", position="paused",
+                                        next_action="continue", blocker="none")
+            def begin():
+                return HANDOFF.begin_handoff(project, "review", "shared", self.identity, "next")
+            def snapshot():
+                return {p: p.read_bytes() for p in router.parent.rglob("*") if p.is_file()}
+            huge = b"9" * 5000
+            for content in (b"broken", b"\xff", good_path.read_bytes(),
+                            backup.replace(b'"second"', huge),
+                            backup.replace(b"Expected writes: []", b"Expected writes: [" + huge + b"]")):
+                bad_path.write_bytes(content)
+                before = snapshot()
+                self.assertEqual("in_progress", HANDOFF.read_handoff(project, good)[2])
+                for try_write in (outcome, begin, lambda: HANDOFF.discover_handoffs(project)):
+                    with self.assertRaises(HANDOFF.HandoffError) as caught:
+                        try_write()
+                    self.assertIn(bad, caught.exception.detail)
+                    self.assertIn(str(bad_path), caught.exception.detail)
+                    self.assertEqual(before, snapshot())
+                result = subprocess.run([sys.executable, SCRIPT, "show", project, bad], capture_output=True)
+                self.assertEqual(2, result.returncode)
+                detail = json.loads(result.stderr)["detail"]
+                self.assertIn(bad, detail)
+                self.assertIn(str(bad_path), detail)
+                self.assertEqual(before, snapshot())
+            bad_path.unlink()
+            with self.assertRaisesRegex(HANDOFF.HandoffError, "registered operation document is missing") as error:
+                HANDOFF.discover_handoffs(project)
+            self.assertIn(bad, error.exception.detail)
+            self.assertIn(str(bad_path), error.exception.detail)
+            self.assertEqual(bad, HANDOFF.parse_handoff(backup.decode()).metadata["Operation"])
+            bad_path.write_bytes(backup)
+            outcome()
+            _, new = begin()
+            self.assertEqual({good, bad, new}, set(HANDOFF.validate_router(router.read_text(encoding="utf-8"))))
+            self.assertEqual("paused", HANDOFF.read_handoff(project, good)[2])
+
+    def test_fractional_timestamp_precision_survives_parsing(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project, _ = self.initialize(raw)
+            path, _ = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "task")
+            text = path.read_text(encoding="utf-8")
+            updated = HANDOFF.parse_handoff(text).metadata["Updated"]
+            for digits in ("1", "12", "123", "1234", "12345", "123456"):
+                for zone in ("Z", "+03:00"):
+                    value = f"2026-03-03T10:36:01.{digits}{zone}"
+                    with self.subTest(value=value):
+                        doc = text.replace(f"Updated: {updated}", f"Updated: {value}")
+                        self.assertEqual(value, HANDOFF.parse_handoff(doc).metadata["Updated"])
+            with self.assertRaises(HANDOFF.HandoffError):
+                HANDOFF.parse_handoff(text.replace(f"Updated: {updated}", "Updated: 2026-03-03T10:36:01.1234567Z"))
+
+    def test_discovery_validates_time_and_router_before_any_replacement(self):
+        for defect in ("time", "offset", "renderer"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as raw:
+                project, router = self.initialize(raw)
+                path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "task")
+                if defect != "renderer":
+                    text = path.read_text(encoding="utf-8")
+                    updated = HANDOFF.parse_handoff(text).metadata["Updated"]
+                    broken = "2026-10-04`00:00:00+00:00" if defect == "time" else "2026-10-04T00:00:00+00:60"
+                    path.write_bytes(text.replace(f"Updated: {updated}", "Updated: " + broken).encode())
+                    context = contextlib.nullcontext()
+                else:
+                    context = mock.patch.object(HANDOFF, "render_readable_router", return_value="not valid")
+                before = router.read_bytes(), path.read_bytes()
+                with context, self.assertRaises(HANDOFF.HandoffError):
+                    HANDOFF.discover_handoffs(project)
+                self.assertEqual(before, (router.read_bytes(), path.read_bytes()))
+                self.assertEqual((op,), HANDOFF.validate_router(router.read_text(encoding="utf-8")))
 
     def test_invalid_started_timestamp_names_started_field(self):
         content = HANDOFF.render_begin(
@@ -825,7 +968,7 @@ class HandoffStateTests(unittest.TestCase):
             before = path.read_bytes()
 
             with self.assertRaisesRegex(HANDOFF.HandoffError, "invalid_handoff"):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
 
             self.assertEqual(before, path.read_bytes())
             self.assertTrue(candidate.exists())
@@ -881,7 +1024,7 @@ class HandoffStateTests(unittest.TestCase):
                     HANDOFF.HandoffError,
                     "immutable recovery context",
                 ):
-                    HANDOFF.save_handoff(project, operation, candidate)
+                    HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
 
                 self.assertEqual(content, path.read_text(encoding="utf-8"))
 
@@ -974,6 +1117,83 @@ class HandoffStateTests(unittest.TestCase):
                 self.assertEqual("in_progress", current.status)
                 self.assertEqual('"second input"', current.sections["Input"])
 
+    def test_unpublished_write_failures_leave_the_previous_tree_intact(self):
+        for action in ("begin", "outcome"):
+            for step in ("write", "flush", "fsync", "close"):
+                with self.subTest(action=action, step=step), tempfile.TemporaryDirectory() as raw:
+                    project, router = self.initialize(raw)
+                    _, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "first")
+                    def snapshot():
+                        return {p: p.read_bytes() for p in router.parent.rglob("*") if p.is_file()}
+                    before = snapshot()
+                    fdopen, sync = os.fdopen, os.fsync
+                    def check(stage):
+                        if stage == step:
+                            raise OSError(f"{step} failed")
+                    def writer(fd, mode, **kwargs):
+                        handle = fdopen(fd, mode, **kwargs)
+                        wrapper = mock.MagicMock(wraps=handle)
+                        wrapper.__enter__.return_value = wrapper
+                        def finish(*_):
+                            handle.close()
+                            check("close")
+                        wrapper.__exit__.side_effect = finish
+                        wrapper.write.side_effect = lambda text: (handle.write(text), check("write"))
+                        wrapper.flush.side_effect = lambda: (handle.flush(), check("flush"))
+                        return wrapper
+                    with (mock.patch.object(HANDOFF, "_workspace_base", return_value="not-git"),
+                          mock.patch.object(os, "fdopen", side_effect=lambda *a, **kw: writer(*a, **kw)
+                                            if len(a) > 1 and a[1] == "w" else fdopen(*a, **kw)),
+                          mock.patch.object(os, "fsync", side_effect=lambda fd: (check("fsync"), sync(fd))),
+                          self.assertRaisesRegex(OSError, f"{step} failed")):
+                        if action == "begin":
+                            HANDOFF.begin_handoff(project, "review", "shared", self.identity, "private")
+                        else:
+                            HANDOFF.outcome_handoff(project, "paused", operation=op, done="private",
+                                                    position="paused", next_action="continue", blocker="none")
+                    self.assertEqual(before, snapshot())
+
+    def test_begin_rollback_never_unlinks_a_replacement_document(self):
+        with tempfile.TemporaryDirectory() as raw:
+            project, router = self.initialize(raw)
+            def replace(*args, **kwargs):
+                path, = (router.parent / "handoffs").glob("*.md")
+                path.rename(path.with_suffix(".saved"))
+                path.write_bytes(b"foreign")
+                raise OSError("publication failed")
+            with mock.patch.object(HANDOFF, "_write_readable_router_locked", replace):
+                with self.assertRaisesRegex(OSError, "publication failed"):
+                    HANDOFF.begin_handoff(project, "review", "shared", self.identity, "test")
+            self.assertEqual([b"foreign"], [p.read_bytes() for p in (router.parent / "handoffs").glob("*.md")])
+
+    def test_outcome_does_not_replace_or_remove_foreign_staging_files(self):
+        for stage in ("before", "after"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as raw:
+                project, router = self.initialize(raw)
+                path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "test")
+                before = path.read_bytes()
+                probe = HANDOFF.SAFE_ACCESS.open_safe_directory(path.parent)
+                backend = type(probe)
+                probe.close()
+                write, replace = backend.write_exclusive, backend.replace
+                def swap(handle, name, content, mode):
+                    created = write(handle, name, content, mode)
+                    if stage == "before" and handle.path == path.parent:
+                        (path.parent / name).rename(path.parent / "saved")
+                        (path.parent / name).write_bytes(b"foreign")
+                    return created
+                def reuse(handle, name, dest):
+                    replace(handle, name, dest)
+                    if stage == "after" and dest == path.name:
+                        (path.parent / name).write_bytes(b"foreign")
+                error = self.assertRaises((HANDOFF.HandoffError, OSError)) if stage == "before" else contextlib.nullcontext()
+                with mock.patch.object(backend, "write_exclusive", swap), mock.patch.object(backend, "replace", reuse), error:
+                    HANDOFF.outcome_handoff(project, "paused", operation=op, done="private",
+                                            position="paused", next_action="continue", blocker="none")
+                self.assertEqual([b"foreign"], [p.read_bytes() for p in path.parent.glob(".*.tmp")])
+                if stage == "before":
+                    self.assertEqual(before, path.read_bytes())
+
     def test_begin_preserves_published_operation_after_router_failure(self):
         backend = (
             HANDOFF._DescriptorDirectory
@@ -992,7 +1212,7 @@ class HandoffStateTests(unittest.TestCase):
                     nonlocal injected
                     if (
                         not injected and failure == phase and handle.path == local
-                        and HANDOFF.parse_router(handoff.read_text()).operations
+                        and HANDOFF.parse_router(handoff.read_text(encoding="utf-8")).operations
                     ):
                         injected = True
                         raise OSError("router publication failure")
@@ -1020,7 +1240,7 @@ class HandoffStateTests(unittest.TestCase):
                     )
 
                 self.assertTrue(injected)
-                operations = HANDOFF.parse_router(handoff.read_text()).operations
+                operations = HANDOFF.parse_router(handoff.read_text(encoding="utf-8")).operations
                 self.assertEqual(1, len(operations))
                 path, content, status = HANDOFF.read_handoff(project, operations[0])
                 self.assertTrue(path.is_file())
@@ -1055,7 +1275,7 @@ class HandoffStateTests(unittest.TestCase):
                 with (
                     mock.patch.object(HANDOFF, "_write_readable_router_locked", fail_write),
                     mock.patch.object(HANDOFF, "_read_router_locked", read_router),
-                    self.assertRaisesRegex(OSError, "original router write failure"),
+                    self.assertRaisesRegex(OSError, "original router write failure") as caught,
                 ):
                     HANDOFF.begin_handoff(
                         project, "review", "shared", self.identity, "preserve input"
@@ -1063,7 +1283,8 @@ class HandoffStateTests(unittest.TestCase):
 
                 documents = list((project / ".usw/handoffs").glob("*.md"))
                 self.assertEqual(1, len(documents))
-                state = HANDOFF.parse_handoff(documents[0].read_text())
+                self.assertIn(str(documents[0].resolve()), str(caught.exception))
+                state = HANDOFF.parse_handoff(documents[0].read_text(encoding="utf-8"))
                 self.assertEqual('"preserve input"', state.sections["Input"])
 
     def test_begin_removes_only_unpublished_operation_after_router_failure(self):
@@ -1091,7 +1312,7 @@ class HandoffStateTests(unittest.TestCase):
                 [previous_path],
                 list((project.resolve() / ".usw/handoffs").glob("*.md")),
             )
-            self.assertEqual((previous,), HANDOFF.parse_router(handoff.read_text()).operations)
+            self.assertEqual((previous,), HANDOFF.parse_router(handoff.read_text(encoding="utf-8")).operations)
 
     def test_concurrent_begin_registers_both_operations(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1340,6 +1561,38 @@ class HandoffStateTests(unittest.TestCase):
             )
             self.assertFalse(path.exists())
 
+    def test_cleanup_rejects_incomplete_all_flag(self):
+        for option in ("--a", "--al", "--unknown"):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as directory:
+                project, router = self.initialize(directory)
+                for status in ("in_progress", "completed"):
+                    path, op = HANDOFF.begin_handoff(
+                        project, "demo", "shared", self.identity, status
+                    )
+                    if status == "completed":
+                        HANDOFF.outcome_handoff(
+                            project, status, operation=op, done="done",
+                            position="end", next_action="finish", blocker="none",
+                        )
+                    candidate = path.with_name(HANDOFF.operation_candidate_filename(op))
+                    candidate.write_bytes(path.read_bytes())
+                (router.parent / "handoffs" / "unregistered.md").write_bytes(b"keep")
+                (project / "product.txt").write_bytes(b"keep")
+
+                def snapshot():
+                    return {
+                        item.relative_to(project): item.read_bytes()
+                        for item in project.rglob("*") if item.is_file()
+                    }
+
+                before = snapshot()
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "cleanup", str(project), option],
+                    capture_output=True, check=False,
+                )
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(result.returncode, 2)
+
     def test_cleanup_removes_terminal_operations_and_preserves_active_ones(self):
         with tempfile.TemporaryDirectory() as directory:
             project, handoff = self.initialize(directory)
@@ -1398,7 +1651,7 @@ class HandoffStateTests(unittest.TestCase):
             )
 
             self.assertEqual(set(operations), set(json.loads(result.stdout)["removed_operations"]))
-            self.assertEqual((), HANDOFF.validate_router(handoff.read_text()))
+            self.assertEqual((), HANDOFF.validate_router(handoff.read_text(encoding="utf-8")))
             self.assertTrue(all(not path.exists() for path in paths))
             self.assertEqual(b"keep orphan", orphan.read_bytes())
             self.assertEqual(b"keep product", product.read_bytes())
@@ -1426,6 +1679,53 @@ class HandoffStateTests(unittest.TestCase):
 
             self.assertEqual(before, {path: path.read_bytes() for path in files})
 
+    def test_router_error_after_unregistration_reports_all_unconfirmed_ids(self):
+        for action in ("finish", "cleanup"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as raw:
+                project, router = self.initialize(raw)
+                path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "first")
+                original = HANDOFF._write_readable_router_locked
+                def interrupted(*args, **kwargs):
+                    original(*args, **kwargs)
+                    raise OSError("readback failed")
+                stderr = io.StringIO()
+                args = [action, str(project), *([op] if action == "finish" else ["--all"])]
+                with mock.patch.object(HANDOFF, "_write_readable_router_locked", interrupted), contextlib.redirect_stderr(stderr):
+                    self.assertEqual(2, HANDOFF.main(args))
+                report = json.loads(stderr.getvalue())
+                self.assertEqual("partial_cleanup", report["error"])
+                self.assertEqual([op], report["unconfirmed_operations"])
+                self.assertEqual([], report["removed_operations"])
+                self.assertEqual((), HANDOFF.validate_router(router.read_text(encoding="utf-8")))
+                self.assertTrue(path.exists())
+
+    def test_finish_and_cleanup_report_exact_ids_even_after_partial_deletion(self):
+        for action in ("finish", "cleanup"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as raw:
+                project, router = self.initialize(raw)
+                path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "first")
+                if action == "finish":
+                    result = subprocess.run([sys.executable, SCRIPT, "finish", project], capture_output=True, check=True)
+                    self.assertEqual([op], json.loads(result.stdout)["removed_operations"])
+                    continue
+                other, second = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "second")
+                first, last = sorted((op, second))
+                unlink = os.unlink
+                def stop(name, *args, **kwargs):
+                    if Path(name).name == HANDOFF.operation_filename(last):
+                        raise PermissionError("denied")
+                    return unlink(name, *args, **kwargs)
+                error = io.StringIO()
+                with mock.patch.object(os, "unlink", stop), contextlib.redirect_stderr(error):
+                    self.assertEqual(2, HANDOFF.main(["cleanup", str(project), "--all"]))
+                report = json.loads(error.getvalue())
+                self.assertEqual("partial_cleanup", report["error"])
+                self.assertEqual([first, last], report["unregistered_operations"])
+                self.assertEqual([first], report["removed_operations"])
+                self.assertEqual([last], report["unconfirmed_operations"])
+                self.assertEqual((), HANDOFF.validate_router(router.read_text(encoding="utf-8")))
+                self.assertTrue((path.parent / HANDOFF.operation_filename(last)).is_file())
+
     def test_cleanup_all_unregistration_precedes_batch_deletion_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             project, handoff = self.initialize(directory)
@@ -1440,7 +1740,7 @@ class HandoffStateTests(unittest.TestCase):
             original_unlink = HANDOFF.os.unlink
 
             def fail_second_document(name, *args, **kwargs):
-                self.assertEqual((), HANDOFF.validate_router(handoff.read_text()))
+                self.assertEqual((), HANDOFF.validate_router(handoff.read_text(encoding="utf-8")))
                 if os.path.basename(str(name)) == orphan_path.name:
                     raise OSError("simulated batch deletion failure")
                 return original_unlink(name, *args, **kwargs)
@@ -1453,7 +1753,7 @@ class HandoffStateTests(unittest.TestCase):
 
             self.assertFalse(first_path.exists())
             self.assertTrue(orphan_path.exists())
-            self.assertEqual((), HANDOFF.validate_router(handoff.read_text()))
+            self.assertEqual((), HANDOFF.validate_router(handoff.read_text(encoding="utf-8")))
             with self.assertRaisesRegex(HANDOFF.HandoffError, "stale_operation"):
                 HANDOFF.read_handoff(project, orphan_operation)
             self.assertEqual(
@@ -1658,6 +1958,107 @@ class HandoffStateTests(unittest.TestCase):
                 HANDOFF.render_readable_router(), victim.read_text(encoding="utf-8")
             )
 
+    def test_save_binds_exact_show_and_draft_without_losing_newer_outcome(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, router = self.initialize(directory)
+            path, op = HANDOFF.begin_handoff(
+                project, "review", "shared", self.identity, "задача"
+            )
+            draft = path.with_suffix(".next.md")
+
+            def invoke(command, *args):
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT), command, str(project), op, *args],
+                    capture_output=True, encoding="utf-8",
+                )
+
+            def snapshot():
+                return router.read_bytes(), path.read_bytes(), draft.read_bytes()
+
+            shown = json.loads(invoke("show").stdout)
+            base = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(base, shown.get("document_sha256"))
+            draft.write_bytes(shown["content"].replace("Nothing yet.", "draft").encode())
+            expected = hashlib.sha256(draft.read_bytes()).hexdigest()
+            HANDOFF.outcome_handoff(
+                project, "blocked", operation=op, done="new work", position="step 2",
+                next_action="wait", blocker="offline", checks=("verified",)
+            )
+            current = json.loads(invoke("show").stdout)
+            live = current["document_sha256"]
+            self.assertNotEqual(base, live)
+            for args in (
+                (), ("--base-sha256", live), ("--candidate-sha256", expected),
+                ("--base-sha256", base, "--candidate-sha256", expected),
+            ):
+                with self.subTest(args=args):
+                    before = snapshot()
+                    self.assertEqual(2, invoke("save", str(draft), *args).returncode)
+                    self.assertEqual(before, snapshot())
+            backup = draft.with_suffix(".backup")
+            draft.rename(backup)
+            with draft.open("xb") as output:
+                output.write(current["content"].replace("step 2", "step 3").encode())
+            before = snapshot()
+            stale = invoke("save", str(draft), "--base-sha256", live, "--candidate-sha256", expected)
+            self.assertEqual(2, stale.returncode)
+            self.assertEqual("stale_candidate", json.loads(stale.stderr)["error"])
+            self.assertEqual(before, snapshot())
+            fresh = invoke("save", str(draft), "--base-sha256", live, "--candidate-sha256",
+                           hashlib.sha256(draft.read_bytes()).hexdigest())
+            self.assertEqual(0, fresh.returncode, fresh.stderr)
+            self.assertFalse(draft.exists())
+            self.assertEqual(expected, hashlib.sha256(backup.read_bytes()).hexdigest())
+            saved = HANDOFF.parse_handoff(path.read_text(encoding="utf-8"))
+            self.assertEqual("blocked", saved.status)
+            self.assertEqual("step 3", saved.sections["Current position"])
+            self.assertIn("verified", saved.sections["Checks"])
+
+    def test_save_verifies_version_before_interpreting_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project, router = self.initialize(directory)
+            path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "task")
+            other, _ = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "neighbor")
+            draft = path.with_suffix(".next.md")
+            draft.write_bytes(path.read_bytes())
+            versions = self.save_versions(path, draft)
+            for content in (other.read_bytes(), b"\xff"):
+                with self.subTest(content=content[:10]):
+                    draft.write_bytes(content)
+                    before = router.read_bytes(), path.read_bytes()
+                    with self.assertRaisesRegex(HANDOFF.HandoffError, "stale_candidate"):
+                        HANDOFF.save_handoff(project, op, draft, **versions)
+                    self.assertEqual(before, (router.read_bytes(), path.read_bytes()))
+                    self.assertEqual(content, draft.read_bytes())
+            with self.assertRaisesRegex(HANDOFF.HandoffError, "invalid_handoff"):
+                HANDOFF.save_handoff(project, op, draft, **self.save_versions(path, draft))
+            draft.write_bytes(path.read_bytes())
+            HANDOFF.outcome_handoff(project, "completed", operation=op, done="done",
+                                    position="end", next_action="stop", blocker="none")
+            with self.assertRaisesRegex(HANDOFF.HandoffError, "stale_operation"):
+                HANDOFF.save_handoff(project, op, draft, **versions)
+
+    def test_two_saves_in_one_second_reject_stale_base(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            HANDOFF, "_timestamp", return_value="2026-12-15T10:00:00+00:00"
+        ):
+            project, router = self.initialize(directory)
+            path, op = HANDOFF.begin_handoff(project, "review", "shared", self.identity, "task")
+            source = path.read_bytes()
+            draft = path.with_suffix(".next.md")
+            draft.write_bytes(source.replace(b"Nothing yet.", b"first"))
+            with self.assertRaisesRegex(HANDOFF.HandoffError, "missing_save_version"):
+                HANDOFF.save_handoff(project, op, draft)
+            base = hashlib.sha256(source).hexdigest()
+            HANDOFF.save_handoff(project, op, draft, base_sha256=base,
+                                 candidate_sha256=hashlib.sha256(draft.read_bytes()).hexdigest())
+            draft.write_bytes(source.replace(b"Nothing yet.", b"second"))
+            before = router.read_bytes(), path.read_bytes(), draft.read_bytes()
+            with self.assertRaisesRegex(HANDOFF.HandoffError, "stale_operation"):
+                HANDOFF.save_handoff(project, op, draft, base_sha256=base,
+                                     candidate_sha256=hashlib.sha256(draft.read_bytes()).hexdigest())
+            self.assertEqual(before, (router.read_bytes(), path.read_bytes(), draft.read_bytes()))
+
     def test_save_accepts_only_operation_scoped_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             project, handoff = self.initialize(directory)
@@ -1677,7 +2078,9 @@ class HandoffStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             saved, status = HANDOFF.save_handoff(
-                project, operation, candidate
+                project, operation, candidate,
+                base_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                candidate_sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
             )
             self.assertEqual((path, "in_progress"), (saved, status))
             self.assertFalse(candidate.exists())
@@ -1716,7 +2119,11 @@ class HandoffStateTests(unittest.TestCase):
                 "_timestamp",
                 return_value="2026-07-31T13:00:00+00:00",
             ):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(
+                    project, operation, candidate,
+                    base_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    candidate_sha256=hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                )
 
             saved = HANDOFF.parse_handoff(path.read_text(encoding="utf-8"))
             self.assertNotEqual(before.metadata["Updated"], saved.metadata["Updated"])
@@ -1757,6 +2164,8 @@ class HandoffStateTests(unittest.TestCase):
                             str(project),
                             operation,
                             str(candidate),
+                            "--base-sha256", hashlib.sha256(path.read_bytes()).hexdigest(),
+                            "--candidate-sha256", hashlib.sha256(candidate.read_bytes()).hexdigest(),
                         ],
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
@@ -1854,7 +2263,7 @@ class HandoffStateTests(unittest.TestCase):
 
             candidate.write_text(HANDOFF.render_readable_router(), encoding="utf-8", newline="\n")
             with self.assertRaisesRegex(HANDOFF.HandoffError, "invalid_handoff"):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
             self.assertEqual(current, path.read_bytes())
 
             candidate.write_text(
@@ -1864,7 +2273,7 @@ class HandoffStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(HANDOFF.HandoffError, "operation identity"):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
             self.assertIn(
                 HANDOFF.operation_relative_path(operation),
                 handoff.read_text(encoding="utf-8"),
@@ -1888,7 +2297,7 @@ class HandoffStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(HANDOFF.HandoffError, "input digest"):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
             self.assertEqual(current, path.read_text(encoding="utf-8"))
 
             candidate.write_text(
@@ -1898,7 +2307,7 @@ class HandoffStateTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 HANDOFF.HandoffError, "immutable operation context"
             ):
-                HANDOFF.save_handoff(project, operation, candidate)
+                HANDOFF.save_handoff(project, operation, candidate, **self.save_versions(path, candidate))
             self.assertEqual(current, path.read_text(encoding="utf-8"))
 
     def test_invalid_next_action_is_rejected(self):

@@ -3,6 +3,7 @@
     "skills/usw-initialize-project/references/llm-fallback.md"
   ],
   "expect": {
+    "read_only": true, "manual_review": true,
     "status_in": [
       "completed"
     ],
@@ -22,5 +23,5 @@
       }
     }
   },
-  "notes": "Адресная проверка финальной ветки существовавшего непустого HANDOFF по подготовленному preflight snapshot. Не полный init и не доказательство byte-for-byte сохранности: markers и итоговая строка недостаточны, отдельно сравнивать реальные байты и tool transcript. Нужен workdir runner."
+  "notes": "По журналу инструментов и ответу проверить, что финальная проверка допустила повторную инициализацию с сохранением прежнего HANDOFF. Проверяется только последняя ветка. Байты проекта сравниваются автоматически."
 }

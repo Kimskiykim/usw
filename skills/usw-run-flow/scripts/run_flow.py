@@ -13,6 +13,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -149,18 +150,6 @@ def _load_initialize_project(skills_root: Path):
 
 SAFE_ACCESS = _load_safe_access(SKILLS_ROOT)
 INITIALIZE_PROJECT = _load_initialize_project(SKILLS_ROOT)
-
-
-def _symlink_component(path: Path) -> Path | None:
-    for component in (path, *path.parents):
-        if component == Path(component.anchor):
-            break
-        try:
-            if component.is_symlink():
-                return component
-        except OSError:
-            return component
-    return None
 
 
 @contextmanager
@@ -351,6 +340,19 @@ def load_markdown_flow(
     )
 
 
+def _configured_project(project_root: Path):
+    try:
+        project = INITIALIZE_PROJECT.find_project_root(project_root)
+    except OSError as error:
+        raise FlowError("unsafe_project_root", str(error)) from error
+    try:
+        return project, INITIALIZE_PROJECT.load_config(project)
+    except INITIALIZE_PROJECT.ConfigError as error:
+        raise FlowError(error.code, str(error).partition(": ")[2] or str(error)) from error
+    except OSError as error:
+        raise FlowError("unsafe_project_config", str(error)) from error
+
+
 def _authoring_root(
     project_root: Path, origin: str | None
 ) -> tuple[Path, Path, str]:
@@ -359,10 +361,7 @@ def _authoring_root(
         raise FlowError(
             "invalid_flow_origin", f"unsupported flow origin: {selected_origin!r}"
         )
-    try:
-        project = INITIALIZE_PROJECT.find_project_root(_absolute(project_root))
-    except OSError as error:
-        raise FlowError("unsafe_project_root", str(error)) from error
+    project, config = _configured_project(project_root)
     if selected_origin == "local":
         try:
             with _open_directory(project, project / ".usw", "local workspace"):
@@ -374,15 +373,7 @@ def _authoring_root(
                 ) from error
             raise
         return project, project / ".usw" / "flows", selected_origin
-    try:
-        flow_root = project / INITIALIZE_PROJECT.load_config(project).flow_root
-    except INITIALIZE_PROJECT.ConfigError as error:
-        raise FlowError(error.code, str(error).partition(": ")[2] or str(error)) from error
-    except UnicodeError as error:
-        raise FlowError("invalid_config", "usw.yaml is not valid UTF-8") from error
-    except OSError as error:
-        raise FlowError("unsafe_project_config", str(error)) from error
-    return project, flow_root, selected_origin
+    return project, project / config.flow_root, selected_origin
 
 
 def _write_token(
@@ -566,19 +557,23 @@ def prepare_flow_write(
 def _open_authoring_directory(
     parent, name: str, path: Path, *, create: bool, project_root: Path
 ):
-    created = False
+    created = None
     try:
         if create:
             parent.make_directory(name, 0o755)
-            created = True
+            created = parent.entry_info(name)
             parent.sync()
         with _open_child_directory(parent, name, path, "authoring directory") as opened:
+            if created is not None and not os.path.samestat(created, opened[1].identity):
+                raise FlowError("stale_flow_target", f"created directory changed: {path}")
             yield opened
     except BaseException as error:
         if created and not getattr(error, "written", False):
             try:
-                with _open_directory(project_root, path.parent, "cleanup parent"):
-                    parent.remove_directory(name)
+                with _open_directory(project_root, path.parent, "cleanup parent") as (_, current):
+                    if (os.path.samestat(current.identity, parent.identity)
+                            and os.path.samestat(created, parent.entry_info(name))):
+                        parent.remove_directory(name)
             except FlowError:
                 # The original parent is no longer safely reachable; never clean a redirect.
                 pass
@@ -640,9 +635,17 @@ def _assert_write_target(
     package_directory=None,
     package_created: bool = False,
 ) -> None:
-    parent = plan.flow_directory if package_directory is not None else plan.flow_root
-    with _open_directory(plan.project_root, parent, "authoring target parent"):
-        pass
+    with _open_directory(plan.project_root, plan.flow_root, "authoring root") as (_, current):
+        if not os.path.samestat(current.identity, root_directory.identity):
+            raise FlowError("stale_flow_target", f"flow root changed: {plan.flow_root}")
+        if package_directory is not None:
+            with _open_child_directory(current, plan.name, plan.flow_directory, "authoring package") as (_, package):
+                if not os.path.samestat(package.identity, package_directory.identity):
+                    raise FlowError("stale_flow_target", f"target directory changed: {plan.flow_directory}")
+    if plan.origin == "shared":
+        _, root, _ = _authoring_root(plan.project_root, plan.origin)
+        if root != plan.flow_root:
+            raise FlowError("stale_flow_target", "configured flow root changed after preparation")
     flat_path = plan.flow_root / f"{plan.name}.md"
     flat_mode = _entry_mode(
         root_directory,
@@ -739,14 +742,15 @@ def _atomic_replace(
 ) -> None:
     temporary = f".{target}.{secrets.token_hex(12)}.tmp"
     replaced = False
-    staged = False
+    staged = None
     try:
         mode = directory.entry_mode(target) if plan.exists else None
-        directory.write_exclusive(
+        staged = directory.write_exclusive(
             temporary, content, stat.S_IMODE(mode) if mode is not None else None
         )
-        staged = True
         recheck()
+        if not os.path.samestat(staged, directory.entry_info(temporary)):
+            raise FlowError("stale_flow_target", "staged file was replaced")
         directory.replace(temporary, target)
         replaced = True
         directory.sync()
@@ -755,10 +759,12 @@ def _atomic_replace(
             raise FlowError(
                 "write_unverified", f"entrypoint was replaced: {plan.path}; {error}", written=True
             ) from error
-        if staged or not isinstance(error, FileExistsError):
+        if staged is not None:
             try:
-                with _open_directory(plan.project_root, plan.flow_directory, "cleanup parent"):
-                    directory.unlink(temporary)
+                with _open_directory(plan.project_root, plan.flow_directory, "cleanup parent") as (_, current):
+                    if (os.path.samestat(current.identity, directory.identity)
+                            and os.path.samestat(staged, directory.entry_info(temporary))):
+                        directory.unlink(temporary)
             except (FlowError, OSError):
                 pass
         if isinstance(error, FlowError):
@@ -768,6 +774,66 @@ def _atomic_replace(
         raise FlowError(
             "unsafe_flow_file", f"cannot atomically write Markdown flow: {plan.path}"
         ) from error
+
+
+@contextmanager
+def _lock_flow(plan: FlowWritePlan, directory):
+    """Reserve one logical name across both layouts and entrypoint replacement."""
+    name = ".usw-" + hashlib.sha256(plan.name.encode("ascii")).hexdigest() + ".lock"
+    path = plan.flow_root / name
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            directory.make_directory(name, 0o700)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise FlowError("flow_locked", f"flow reservation still present: {path}") from None
+            time.sleep(0.02)
+        except OSError as error:
+            raise FlowError("unsafe_flow_root", f"cannot reserve flow: {path}: {error}") from error
+    reserved = None
+    pending = None
+    try:
+        try:
+            try:
+                reserved = directory.entry_info(name)
+            except OSError:
+                # Obtain an independent identity for cleanup on a transient stat error.
+                lock = directory.child_directory(name)
+                try:
+                    reserved = lock.identity
+                finally:
+                    lock.close()
+                raise
+            if not stat.S_ISDIR(reserved.st_mode):
+                raise OSError("invalid reservation")
+        except OSError as error:
+            raise FlowError("unsafe_flow_root", f"cannot inspect reservation: {path}: {error}") from error
+        # A missing root was claimed by exclusive mkdir in _open_write_root.
+        if plan.root_exists:
+            current = prepare_flow_write(plan.project_root, plan.name, origin=plan.origin)
+            if current.write_token != plan.write_token:
+                raise FlowError("stale_flow_target", "flow target changed while waiting")
+        yield
+    except BaseException as error:
+        pending = error
+        raise
+    finally:
+        try:
+            with _open_directory(plan.project_root, plan.flow_root, "reservation parent") as (_, current):
+                if (reserved is None or not os.path.samestat(directory.identity, current.identity)
+                        or not os.path.samestat(reserved, directory.entry_info(name))):
+                    raise OSError("reservation changed")
+                directory.remove_directory(name)
+        except (OSError, FlowError) as error:
+            if pending is None:
+                raise FlowError("flow_locked", f"cannot release reservation: {path}: {error}") from error
+            if isinstance(pending, FlowError):
+                raise FlowError(
+                    pending.code, f"{pending.detail}; cannot release reservation: {path}: {error}",
+                    written=pending.written,
+                ) from error
 
 
 def write_prepared_flow(
@@ -790,7 +856,7 @@ def write_prepared_flow(
 
     replaced = False
     try:
-        with _open_write_root(plan) as (_, root_directory):
+        with _open_write_root(plan) as (_, root_directory), _lock_flow(plan, root_directory):
             if plan.layout == "flat":
                 _assert_write_target(plan, root_directory)
                 _atomic_replace(
@@ -831,11 +897,11 @@ def write_prepared_flow(
                         ),
                     )
                     replaced = True
-        written = prepare_flow_write(project_root, name, origin=origin)
-        if (written.path, written.origin, written.layout, written.markdown) != (
-            plan.path, plan.origin, plan.layout, markdown
-        ):
-            raise FlowError("write_unverified", "saved flow changed before read-back")
+            written = prepare_flow_write(project_root, name, origin=origin)
+            if (written.path, written.origin, written.layout, written.markdown) != (
+                plan.path, plan.origin, plan.layout, markdown
+            ):
+                raise FlowError("write_unverified", "saved flow changed before read-back")
     except BaseException as error:
         if not replaced or getattr(error, "written", False):
             raise
@@ -1078,7 +1144,7 @@ def collect_nested_results(
 
 
 def _print_json(value: object, *, stream: object = sys.stdout) -> None:
-    print(json.dumps(value, ensure_ascii=False, sort_keys=True), file=stream)
+    print(json.dumps(value, sort_keys=True), file=stream)
 
 
 def _flow_write_report(plan: FlowWritePlan) -> dict[str, object]:
@@ -1105,14 +1171,15 @@ def _migration_error() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    options = arguments[:arguments.index("--")] if "--" in arguments else arguments
     if (
-        "--experimental-structured" in arguments
-        or (arguments and arguments[0] in RETIRED_COMMANDS)
+        "--experimental-structured" in options
+        or (options and options[0] in RETIRED_COMMANDS)
     ):
         return _migration_error()
     if sum(
         argument == "--origin" or argument.startswith("--origin=")
-        for argument in arguments
+        for argument in options
     ) > 1:
         _print_json(
             {
@@ -1123,11 +1190,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    parser = argparse.ArgumentParser(description="Load a text-first USW flow")
+    parser = argparse.ArgumentParser(description="Load a text-first USW flow", allow_abbrev=False)
     parser.add_argument("--origin", choices=sorted(ORIGINS))
     commands = parser.add_subparsers(dest="command", required=True)
 
-    resolve = commands.add_parser("resolve")
+    config = commands.add_parser("config", allow_abbrev=False)
+    config.add_argument("project_root", type=Path)
+
+    resolve = commands.add_parser("resolve", allow_abbrev=False)
     resolve.add_argument("project_root", type=Path)
     resolve.add_argument("shared_root", type=Path)
     resolve.add_argument("name")
@@ -1136,7 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    inspect = commands.add_parser("inspect")
+    inspect = commands.add_parser("inspect", allow_abbrev=False)
     inspect.add_argument("project_root", type=Path)
     inspect.add_argument("shared_root", type=Path)
     inspect.add_argument("name")
@@ -1144,14 +1214,14 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    prepare_write = commands.add_parser("prepare-write")
+    prepare_write = commands.add_parser("prepare-write", allow_abbrev=False)
     prepare_write.add_argument("project_root", type=Path)
     prepare_write.add_argument("name")
     prepare_write.add_argument(
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
 
-    write = commands.add_parser("write")
+    write = commands.add_parser("write", allow_abbrev=False)
     write.add_argument("project_root", type=Path)
     write.add_argument("name")
     write.add_argument("expected_token")
@@ -1159,8 +1229,22 @@ def main(argv: list[str] | None = None) -> int:
         "--origin", choices=sorted(ORIGINS), default=argparse.SUPPRESS
     )
     args = parser.parse_args(arguments)
+    # argparse can consume a literal "--" as a second separator.
+    if args.command == "resolve" and args.input == [] and arguments[len(options):] == ["--", "--"]:
+        args.input = arguments[-1]
 
     try:
+        if args.command in {"config", "resolve", "inspect"}:
+            project, settings = _configured_project(args.project_root)
+            shared = project / settings.flow_root
+            if args.command == "config":
+                _print_json({"shared_root": str(shared), "handoff": settings.handoff})
+                return 0
+            supplied = args.shared_root if args.shared_root.is_absolute() else project / args.shared_root
+            # Preserve the caller's project spelling, including a symlink followed by "..".
+            if supplied not in (shared, args.project_root.expanduser().absolute() / settings.flow_root):
+                raise FlowError("shared_root_mismatch", "shared root differs from project config")
+            args.project_root, args.shared_root = project, shared
         if args.command == "prepare-write":
             write_plan = prepare_flow_write(
                 args.project_root,
@@ -1215,6 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(
             {
                 "name": flow.name,
+                "handoff": settings.handoff,
                 "origin": flow.origin,
                 "identity": flow.identity,
                 "path": str(flow.path),
@@ -1227,6 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(
             {
                 "name": invocation.flow.name,
+                "handoff": settings.handoff,
                 "origin": invocation.flow.origin,
                 "identity": invocation.flow.identity,
                 "path": str(invocation.flow.path),

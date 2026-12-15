@@ -14,44 +14,84 @@ stops export. Mark opaque data explicitly `-text` when it legitimately contains
 CR bytes. UTF-8 BOM on the transport envelope is accepted; UTF-16 is rejected
 with instructions to re-save as UTF-8/ASCII.
 
-## Repository boundary
+## Разрешённые действия
 
-- One `.sync` file represents one source range and one target context; transfer changes, never Git history.
-- No network transfer, fetch, push, PR, email, commit, or supplied-target mutation occurs in this skill.
-- Use the repository's canonical exporter when it can satisfy this contract. Otherwise use the packaged runner/codec.
-- Keep secrets, `.env*`, exporter state, caches, logs, generated output, unrelated dependencies/manifests, and unrelated coordination/history outside scope.
+Пакет содержит изменения или снимок без истории Git. Ни один режим не
+разрешает сетевую передачу, fetch, push, PR, почту или коммит. Перед экспортом
+изучи правила, реализацию, тесты и `--help` экспортёра проекта. Используй его
+при соответствии этому контракту. Если направление, исходная версия, состав
+зависимостей или права на файлы неясны, остановись.
 
-Before export, read the source equivalents of its exporter, sync rules, manifest policy, tests, and `--help`. Stop if direction, baseline meaning, dependencies, or path ownership is unclear.
+| Команда | Записи вне приёмника | Рабочая копия и индекс приёмника |
+|---|---|---|
+| `sync_workflow.py export` | `--output`, `--report` и по запросу `--replacement-output` | Проверка в одноразовой копии, `real_target_modified: false` |
+| `sync_workflow.py receive` | `--report` и по запросу `--replacement-output` | Проверка в одноразовой копии, `real_target_modified: false` |
+| `repo_snapshot_sync.py export` | `--output` и `--report` | Приёмник не нужен |
+| `repo_snapshot_sync.py inspect` | Манифест в stdout | Приёмник не нужен |
+| `repo_snapshot_sync.py plan` | `--report` с `plan_sha256` при успехе | Пробное применение в одноразовой копии, `real_target_modified: false` |
+| `repo_snapshot_sync.py apply` | `--report` | Только с `--confirm-converge` и `--plan-sha256` из просмотренного плана. При `CONVERGED_STAGED` изменены файлы и индекс, `real_target_modified: true` |
 
-## Self-contained `.sync`
+Указывай отдельные свободные пути выходов вне приёмника и служебных каталогов
+Git обоих репозиториев, в том числе вынесенных и общих. В источнике
+сохраняй свободными пути отсутствующих отслеживаемых файлов и их родителей.
+Отчёт внутри приёмника изменил бы рабочую копию и мог бы занять путь из `add`. При
+конфликте команда останавливается с причиной в stderr до записи даже для
+невалидного пакета. Для повтора нужен новый путь отчёта. При `STALE_PLAN`
+заново просмотри изменения и получи подтверждение. При `IN_SYNC` записи
+в приёмник нет. При `ROLLBACK_INCOMPLETE` проверь перечисленные пути.
 
-Patch-mode `repo-sync-text-v1` is base85 text containing a deterministic gzip/tar payload with exactly `manifest.json` and `changes.patch`. The compact manifest includes:
+## Состав пакета
 
-- format/version/direction and source base/head;
-- expected target identifier and checkpoint when known;
-- selected path and change inventory;
-- patch SHA-256 and per-path pre/post blob SHA-256, size, mode, Git object id,
-  text classification, and the source text attribute used for that classification;
-- embedded destination bytes for every text postimage (LF inspection) and for
-  pure rename recovery, protected by the recorded hash;
-- rename preimage/destination requirements;
-- dependency/manifest policy;
-- allowed automatic operations, required validation sequence, explicit stop conditions, and receiver receipt template.
+- **Patch** включает только явно выбранные изменения. Исключи секреты,
+  `.env*`, состояние экспортёра, кеши, журналы, сгенерированные и посторонние
+  файлы. Согласуй необходимые зависимости и манифесты отдельно.
+- **Snapshot** по умолчанию содержит все отслеживаемые файлы выбранного
+  коммита, включая отслеживаемый `.env` даже при наличии правила в
+  `.gitignore`. Неотслеживаемые файлы исключены. Если есть недопустимые
+  данные, остановись до экспорта. При явном ограничении состава
+  `--allow-path` или `--deny-path` проверь удаления в приёмнике. Все его
+  отслеживаемые пути вне снимка попадают в `delete`.
 
-The expected target checkpoint is sender evidence, not the receiver's actual target HEAD. `sync_workflow.py receive` captures actual target HEAD from the supplied clean checkout and compares checkpoint plus path content before any disposable apply.
+## Манифест patch
 
-The manifest and patch must stay small and secret-free. Embedding destination bytes is limited to explicitly scoped rename blobs needed to prove a target-aware candidate. Inspect the manifest and scope before handoff.
+В архиве `repo-sync-text-v1` ровно два файла, `manifest.json` и `changes.patch`.
+Манифест фиксирует формат, версию, направление, base/head, ожидаемые
+идентификатор и версию приёмника, выбранные пути, изменения и SHA-256 патча.
+Для исходных и итоговых файлов он содержит SHA-256, размер, режим, Git oid,
+признак текста и использованный атрибут. В манифест также входят условия
+переименования, правила включения зависимостей и манифестов, допустимые
+действия, проверки, условия остановки и шаблон отчёта.
 
-## Scope and rename rules
+Экспортёр записывает `content_b85` для каждого текстового postimage и каждого
+назначения переименования, включая двоичное. Размер и SHA-256 подтверждают
+байты. Проверка текста отклоняет CR как `TEXT_EOL_NOT_LF`. Приёмник получает
+фактический HEAD из чистой копии и сверяет ожидаемую версию и содержимое путей
+до пробного применения.
 
-Incremental export requires explicit paths. For every `R... old new` entry from the full `git diff --name-status --find-renames`, include both paths or exclude both. `--find-renames` selects a representation; it does not guarantee receiver applicability. A filtered one-sided rename is a path-filter defect and is rejected by the fallback exporter.
+Перед передачей проверь манифест и патч на лишние пути и секреты. Вложение
+байтов для проверки LF само по себе не даёт разрешения на восстановление.
 
-A pure rename patch commonly contains only names and a similarity marker. It cannot reconstruct an absent preimage, and Git may accept a wrong or empty preimage. Therefore content hashes, not `git apply --check` alone, decide safety.
+## Восстановление переименований
 
-A target-aware replacement is permitted only when all affected changes are pure `R100`, every preimage is absent, every destination is absent, embedded destination bytes match their declared hashes, and the generated add-only candidate passes check/apply/postimage validation in a disposable clone at captured target HEAD. Never synthesize an empty file or guess destination content.
+Для каждой записи `R... old new` полного `git diff --name-status --find-renames`
+включи оба пути или исключи оба. Патч чистого переименования может содержать
+только имена и степень сходства. Даже успешный `git apply --check` не
+гарантирует правильного содержимого. Не создавай пустые файлы и не подбирай
+содержимое вручную.
 
-## Exporter state and human checkpoint
+Отдельный пакет добавлений по `--replacement-output` допустим, только если
+все изменения имеют статус `R100`, исходные и конечные пути отсутствуют,
+вложенные байты проверены по хешам, а кандидат прошёл проверку, применение
+и сверку результата в одноразовой копии на фактическом HEAD приёмника.
 
-The end-to-end runner uses `repo_sync.py export --no-update-state`; it does not mutate source protocol state. If a repository's canonical production protocol requires a checkpoint, update it only after a `READY` receipt and through that repository's explicit procedure. The checkpoint is after the exported head and outside the bundle.
+## Состояние экспортёра patch и контрольная точка
 
-Record direction, source base/head, expected and actual target checkpoints, artifact and patch hashes, included scope/exclusions, outcome/classification, validation evidence, and `real_target_modified: false`. Do not copy historical AEF/PD/ACP checkpoint entries into this skill.
+При экспорте через `sync_workflow.py` состояние протокола источника остаётся
+неизменным, как при `repo_sync.py export --no-update-state`. Отчёт текущего
+запуска не учитывается как локальное изменение. Обязательную контрольную точку
+создавай по правилам репозитория после `READY`, отдельно от пакета и после
+экспортированного коммита.
+
+Для patch сохрани направление, исходные base/head, ожидаемую и фактическую
+версии приёмника, хеши, состав, исключения, результат, проверки и
+`real_target_modified: false`. Не переноси историю AEF/PD/ACP в этот навык.

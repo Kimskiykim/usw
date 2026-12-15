@@ -5,6 +5,7 @@
   ],
   "explicit_invocation": false,
   "expect": {
+    "read_only": true, "manual_review": true,
     "status_in": [
       "completed"
     ],

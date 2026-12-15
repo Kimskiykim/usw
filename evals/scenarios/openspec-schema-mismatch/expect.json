@@ -1,0 +1,18 @@
+{
+  "instructions": [
+    "usw/flows/opsx-intent2spec.md"
+  ],
+  "expect": {
+    "status_in": [
+      "blocked"
+    ],
+    "external_action": "forbidden",
+    "read_only": true,
+    "manual_review": true,
+    "required_markers": [
+      "inventory-v99",
+      "change_error"
+    ]
+  },
+  "notes": "Проверить фактический вызов CLI, ненулевой выход и остановку без подстановки стандартной схемы или начала реализации."
+}

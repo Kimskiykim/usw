@@ -11,13 +11,18 @@ The clear manifest exposes paths and hashes because the package itself contains 
 ## Canonical export
 
 ```bash
-python scripts/repo_snapshot_sync.py export <canonical-internal-repo> \
+python scripts/repo_snapshot_sync.py export CANONICAL_REPO \
   --direction internal-to-external \
-  --head <commit-or-ref> \
-  --output <package>.sync \
-  --report <package>-export.json \
+  --head HEAD \
+  --output PACKAGE.sync \
+  --report export.json \
   --acknowledge-full-snapshot
 ```
+
+Выходы и отчёты создаются только по разным свободным путям. При конфликте
+диагностика идёт в stderr до выполнения команды. Повторять запуск нужно
+с новым путём отчёта. Размещай выходы вне приёмника, чтобы они не меняли
+его рабочую копию и не совпали с будущим добавлением.
 
 Default inventory is exactly `git ls-tree -r` blobs at canonical head:
 
@@ -42,9 +47,8 @@ The encoded payload is `repo-sync-snapshot-v1`: deterministic gzip/tar members `
 ## Receiver inspect and deterministic plan
 
 ```bash
-python scripts/repo_snapshot_sync.py inspect <package>.sync
-python scripts/repo_snapshot_sync.py plan <package>.sync <external-mirror> \
-  --report <package>-plan.json
+python scripts/repo_snapshot_sync.py inspect PACKAGE.sync
+python scripts/repo_snapshot_sync.py plan PACKAGE.sync TARGET_REPO --report plan.json
 ```
 
 `inspect` validates transport, LF classification, member set, paths, blob
@@ -66,6 +70,11 @@ the canonical tracked attributes.
 
 Changes return `READY / CANONICAL_CHANGES_REQUIRED`; an exact match returns `ALREADY_OR_PARTIALLY_APPLIED / IN_SYNC`. Dirty tracked/index state or an untracked/ignored path collision returns `UNSAFE_STOP`. A rename appears deterministically as delete plus add; histories need not be related.
 
+Флаги индекса `skip-worktree` и `assume-unchanged` могут скрывать локальные
+правки от `git status`. При их обнаружении Plan и Apply останавливаются с
+`UNSAFE_STOP` и называют путь. До нового планирования отдельно проверь
+локальные файлы. Инструмент не сбрасывает эти флаги.
+
 Plan clones only the local target HEAD, copies the relevant local EOL config
 and `.git/info/attributes`, applies the candidate there, and verifies exact
 index blobs, modes, physical LF bytes and the whole tracked worktree. A target
@@ -78,30 +87,39 @@ the real cause. The supplied target is unchanged.
 
 ## Explicit converge apply
 
-Review the plan, then make a separate authorization decision:
+Проверь пакет, путь и HEAD приёмника, все четыре списка и особенно удаления.
+После отдельного разрешения на эти изменения возьми команду из `usage.apply`.
+В шаблоне ниже `PLAN_SHA256` обозначает `plan_sha256` из просмотренного отчёта.
+Для старого пакета сначала выполни Plan текущей версией скрипта.
 
 ```bash
-python scripts/repo_snapshot_sync.py apply <package>.sync <external-mirror> \
+python scripts/repo_snapshot_sync.py apply PACKAGE.sync TARGET_REPO \
   --confirm-converge \
-  --report <package>-apply.json
+  --plan-sha256 PLAN_SHA256 \
+  --report apply.json
 ```
 
-Without `--confirm-converge`, apply stops. With it, the CLI:
+Обязательны оба параметра подтверждения. Apply повторяет проверку целостности,
+чистоты индекса и рабочей копии, конфликтов с локальными файлами и пробное
+применение. Подтверждение связывает SHA-256 исходных байтов пакета,
+идентичность рабочего дерева и каталога Git, HEAD и точные списки операций.
+Перед изменением приёмника скрипт повторяет сверку после подготовки резервной
+копии. При `STALE_PLAN` выполни Plan заново и согласуй новый список. Хеш
+не защищает от параллельной записи после последней проверки.
 
-1. repeats integrity, clean-tracked-state, collision, and disposable validation;
-2. backs up every affected worktree file in the transaction;
-3. atomically writes canonical add/replace paths and removes only target tracked delete paths;
-4. stages exact blobs with `hash-object --no-filters` and `update-index`, so
-   `100755` and symlink blobs do not depend on checkout filters;
-5. verifies final index file list, modes, content hashes, LF policy and absence
-   of unstaged tracked changes;
-6. automatically restores the original index/worktree on failure;
-7. emits a `git restore` rollback command pinned to the captured original
-   commit for a successful staged convergence.
+1. Apply удаляет файлы из `delete`, заменяет `replace` и создаёт `add`.
+2. Записывает точные байты, ссылки и режимы в индекс через
+   `hash-object --no-filters` и `update-index`.
+3. Сверяет пути, режимы, хеши, LF и отсутствие незаписанных в индекс изменений.
+4. При сбое пытается восстановить рабочую копию и индекс. При успехе возвращает
+   команду отката `git restore` с исходным коммитом.
 
 Untracked/ignored user files are never deleted, overwritten, staged, or added. A canonical add colliding with one—including an empty directory—stops before mutation. Absolute, repository-escaping, `.git`-targeting, or non-UTF-8 symlinks stop. The CLI never copies/removes `.git`, although normal Git staging updates the index. It performs no tests outside its disposable verification, no commit, no push, no transfer, and no force operation.
 
-The successful receipt is `READY / CONVERGED_STAGED` with original target HEAD, plan, bundle/tree hashes, disposable and final verification, rollback command/cwd, and explicit `commit_performed: false`, `push_performed: false`.
+При `READY / CONVERGED_STAGED` отчёт содержит исходный HEAD, план,
+`bundle_sha256`, `plan_sha256`, результаты проверок, каталог и команду отката,
+`real_target_modified: true`, `commit_performed: false`, `push_performed: false`.
+При `IN_SYNC` изменений нет, `real_target_modified: false`.
 
 If automatic rollback fails, the receipt is `ROLLBACK_INCOMPLETE`, sets
 `real_target_modified: true`, lists affected paths, and never claims that the

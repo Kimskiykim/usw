@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,15 @@ import repo_snapshot_sync as snapshot_sync  # noqa: E402
 import repo_sync  # noqa: E402
 
 
+def setUpModule():
+    # Keep temporary repositories independent of a calling Git hook or work tree.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+    isolated = mock.patch.dict(os.environ, env, clear=True)
+    isolated.start()
+    unittest.addModuleCleanup(isolated.stop)
+
+
 def run(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args,
@@ -34,6 +45,13 @@ def run(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.C
 def tracked(repo: Path) -> list[str]:
     result = run("git", "ls-files", "-z", cwd=repo)
     return sorted(path for path in result.stdout.split("\0") if path)
+
+
+def worktree_bytes(repo: Path) -> dict[Path, bytes]:
+    return {
+        path: path.read_bytes() for path in repo.rglob("*")
+        if path.is_file() and (".git" not in path.parts or path == repo / ".git/index")
+    }
 
 
 def make_canonical(root: Path) -> tuple[Path, str, str]:
@@ -106,6 +124,268 @@ def export_snapshot(
 
 
 class SnapshotSyncTest(unittest.TestCase):
+    def test_report_rejects_external_git_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, base, head = make_canonical(root)
+            bundle, meta, target, linked = (root / name for name in ("in.sync", "meta", "target", "linked"))
+            self.assertEqual(export_snapshot(source, head, bundle, root / "export.json").returncode, 0)
+            run("git", "clone", "--no-hardlinks", "--separate-git-dir", str(meta), str(source), str(target))
+            run("git", "worktree", "add", "--detach", str(linked), base, cwd=target)
+            for repo, report in ((target, meta / "index.lock"), (linked, meta / "common.json")):
+                with self.subTest(repo=repo):
+                    index = meta / "index" if repo == target else meta / "worktrees/linked/index"
+                    before = worktree_bytes(repo), index.read_bytes(), bundle.read_bytes()
+                    result = run(sys.executable, str(SNAPSHOT), "plan", str(bundle), str(repo),
+                                 "--report", str(report), check=False)
+                    self.assertFalse(report.exists())
+                    self.assertEqual((worktree_bytes(repo), index.read_bytes(), bundle.read_bytes()), before)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--report", result.stderr)
+
+    def test_report_rejects_missing_parent_of_tracked_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, head = make_canonical(root)
+            (source / "bin/run.sh").unlink()
+            (source / "bin").rmdir()
+            before = worktree_bytes(source)
+            result = export_snapshot(source, head, root / "out.sync", source / "bin")
+            self.assertFalse((source / "bin").exists())
+            self.assertEqual(worktree_bytes(source), before)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--report", result.stderr)
+
+    def test_report_not_created_for_normalized_output_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, head = make_canonical(root)
+            output, report = root / "existing.sync", root / "fresh.json"
+            output.write_bytes(b"keep")
+            result = export_snapshot(source, head, root / "absent/../existing.sync", report)
+            self.assertFalse(report.exists())
+            self.assertFalse((root / "absent").exists())
+            self.assertEqual(output.read_bytes(), b"keep")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--output", result.stderr)
+
+    def test_reviewed_apply_distinguishes_target_with_trailing_space(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _, target, reviewed = self.reviewed_plan(root)
+            other = root / "target "
+            if other.exists():
+                self.skipTest("volume aliases paths with trailing spaces")
+            clone_at(target, other, "HEAD")
+            before = worktree_bytes(target), worktree_bytes(other)
+            command = shlex.split(reviewed["usage"]["apply"])
+            command[command.index("apply") + 2] = str(other)
+            result = run(*command, check=False)
+            self.assertEqual((worktree_bytes(target), worktree_bytes(other)), before)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout)["classification"], "STALE_PLAN")
+            self.assertEqual(repo_sync.require_git_repo(other), other.resolve())
+
+    def test_reviewed_apply_preserves_changes_hidden_from_status(self) -> None:
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as temp:
+                _, target, reviewed = self.reviewed_plan(Path(temp))
+                run("git", "update-index", flag, "replace.txt", cwd=target)
+                (target / "replace.txt").write_bytes(b"local edit\n")
+                self.assertEqual(run("git", "--no-optional-locks", "status", "--porcelain", cwd=target).stdout, "")
+                before = worktree_bytes(target)
+                result = run(*shlex.split(reviewed["usage"]["apply"]), check=False)
+                self.assertEqual(worktree_bytes(target), before)
+                self.assertNotEqual(result.returncode, 0)
+                receipt = json.loads(result.stdout)
+                self.assertEqual(receipt["outcome"], "UNSAFE_STOP")
+                self.assertIn("replace.txt", receipt["error"])
+                self.assertIn(flag.removeprefix("--"), receipt["error"])
+
+    def reviewed_plan(self, root: Path) -> tuple[Path, Path, dict]:
+        source, base, head = make_canonical(root)
+        target, bundle = root / "target", root / "package.sync"
+        clone_at(source, target, base)
+        self.assertEqual(export_snapshot(source, head, bundle, root / "export.json").returncode, 0)
+        result = run(sys.executable, str(SNAPSHOT), "plan", str(bundle), str(target),
+                     "--report", str(root / "plan.json"))
+        reviewed = json.loads(result.stdout)
+        self.assertIn("plan_sha256", reviewed)
+        return bundle, target, reviewed
+
+    def test_apply_requires_reviewed_digest_even_with_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, base, head = make_canonical(root)
+            target, bundle = root / "target", root / "package.sync"
+            clone_at(source, target, base)
+            self.assertEqual(export_snapshot(source, head, bundle, root / "export.json").returncode, 0)
+            before = worktree_bytes(target)
+            result = run(sys.executable, str(SNAPSHOT), "apply", str(bundle), str(target),
+                         "--confirm-converge", "--report", str(root / "apply.json"), check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout)["classification"], "CONFIRMATION_REQUIRED")
+            self.assertEqual(worktree_bytes(target), before)
+
+    def test_reviewed_apply_rejects_report_conflict_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle, target, reviewed = self.reviewed_plan(root)
+            before = worktree_bytes(target), bundle.read_bytes()
+            for path in (target / "delete.txt", target / "add.txt", bundle):
+                with self.subTest(path=path):
+                    command = shlex.split(reviewed["usage"]["apply"])
+                    command[command.index("--report") + 1] = str(path)
+                    result = run(*command, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--report", result.stderr)
+                    self.assertNotIn("READY", result.stdout)
+                    self.assertEqual((worktree_bytes(target), bundle.read_bytes()), before)
+
+    def test_reviewed_apply_stops_on_drift(self) -> None:
+        for change in ("fresh.txt", "head", "package", "other-target", "same-path", "plan"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                bundle, target, reviewed = self.reviewed_plan(root)
+                command = shlex.split(reviewed["usage"]["apply"])
+                if change == "fresh.txt":
+                    (target / change).write_bytes(b"keep")
+                    run("git", "add", change, cwd=target)
+                    run("git", "commit", "-qm", "fresh", cwd=target)
+                elif change == "head":
+                    run("git", "commit", "--allow-empty", "-qm", "same tree", cwd=target)
+                elif change == "package":
+                    bundle.write_bytes(bundle.read_bytes() + b"\n")
+                elif change in ("other-target", "same-path"):
+                    clone_at(target, root / "other", "HEAD")
+                    if change == "same-path":
+                        target.rename(root / "moved")
+                        (root / "other").rename(target)
+                    else:
+                        target = root / "other"
+                        command[command.index("apply") + 2] = str(target)
+                else:
+                    reviewed["plan"]["delete"].clear()
+                    command[command.index("--plan-sha256") + 1] = snapshot_sync.plan_digest(
+                        reviewed["bundle_sha256"], reviewed["target"], reviewed["plan"]
+                    )
+                before = worktree_bytes(target), bundle.read_bytes()
+                result = run(*command, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)["classification"], "STALE_PLAN")
+                self.assertEqual((worktree_bytes(target), bundle.read_bytes()), before)
+                if change == "fresh.txt":
+                    fresh = run(sys.executable, str(SNAPSHOT), "plan", str(bundle), str(target),
+                                "--report", str(root / "again.json"))
+                    updated = json.loads(fresh.stdout)
+                    self.assertIn("fresh.txt", updated["plan"]["delete"])
+                    run(*shlex.split(updated["usage"]["apply"]))
+                    self.assertEqual(run("git", "rev-parse", "HEAD", cwd=target).stdout.strip(),
+                                     updated["target"]["head"])
+                    staged = run("git", "diff", "--cached", "--no-renames", "--name-only", cwd=target)
+                    self.assertEqual(sorted(staged.stdout.splitlines()), sorted(
+                        path for kind in ("add", "replace", "delete") for path in updated["plan"][kind]
+                    ))
+
+    def test_reviewed_apply_rechecks_after_backup_before_real_write(self) -> None:
+        for change in ("head", "package", "target"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                bundle, target, reviewed = self.reviewed_plan(root)
+                command = shlex.split(reviewed["usage"]["apply"])
+                original = snapshot_sync.worktree_backup
+                before = []
+
+                def after_backup(repo, paths):
+                    backup = original(repo, paths)
+                    if repo == target.resolve() and "replace.txt" in paths:
+                        if change == "head":
+                            run("git", "commit", "--allow-empty", "-qm", "late", cwd=target)
+                        elif change == "package":
+                            bundle.write_bytes(bundle.read_bytes() + b"\n")
+                        else:
+                            target.rename(root / "moved")
+                            clone_at(root / "moved", target, "HEAD")
+                        before.append((worktree_bytes(target), bundle.read_bytes()))
+                    return backup
+
+                with mock.patch.object(snapshot_sync, "worktree_backup", side_effect=after_backup), \
+                        mock.patch.object(sys, "argv", command[1:]), mock.patch.object(sys, "stdout"):
+                    self.assertEqual(snapshot_sync.main(), 1)
+                self.assertEqual(before, [(worktree_bytes(target), bundle.read_bytes())])
+                self.assertEqual(json.loads((root / "plan-apply.json").read_bytes())["classification"], "STALE_PLAN")
+
+    def test_snapshot_report_never_recreates_a_missing_tracked_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, head = make_canonical(root)
+            removed = source / "replace.txt"
+            removed.unlink()
+            before = worktree_bytes(source)
+            result = export_snapshot(source, head, root / "out.sync", removed)
+            self.assertEqual(worktree_bytes(source), before)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--report", result.stderr)
+
+    def test_late_report_collision_prevents_command(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, _ = make_canonical(root)
+            report, output = root / "late.json", root / "out.sync"
+            original = repo_sync.check_output_paths
+
+            def occupy(args):
+                original(args)
+                report.write_bytes(b"other writer")
+
+            argv = [str(SNAPSHOT), "export", str(source), "--direction", "internal-to-external",
+                    "--output", str(output), "--report", str(report)]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stderr"), \
+                    mock.patch.object(repo_sync, "check_output_paths", occupy), \
+                    mock.patch.object(snapshot_sync, "export_command") as export:
+                self.assertEqual(snapshot_sync.main(), 1)
+            export.assert_not_called()
+            self.assertEqual(report.read_bytes(), b"other writer")
+
+    def test_snapshot_report_collision_preserves_bundle_worktree_and_index(self) -> None:
+        for invalid in (False, True):
+            for name in ("package.sync", "target/replace.txt", "target/.env", "target/add.txt"):
+                with self.subTest(invalid=invalid, name=name), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    source, base, head = make_canonical(root)
+                    target, bundle = root / "target", root / "package.sync"
+                    clone_at(source, target, base)
+                    (target / ".env").write_bytes(b"private")
+                    if invalid:
+                        bundle.write_bytes(b"broken")
+                    else:
+                        self.assertEqual(export_snapshot(source, head, bundle, root / "export.json").returncode, 0)
+                    before = bundle.read_bytes(), worktree_bytes(target)
+                    result = run(sys.executable, str(SNAPSHOT), "plan", str(bundle), str(target),
+                                 "--report", str(root / name), check=False)
+                    self.assertEqual((bundle.read_bytes(), worktree_bytes(target)), before)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--report", result.stderr)
+                    self.assertNotIn("READY", result.stdout)
+
+    def test_snapshot_export_report_collision_stops_before_output(self) -> None:
+        for head in ("HEAD", "missing"):
+            for name in ("out.sync", "occupied", "link"):
+                with self.subTest(head=head, name=name), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    source, _, _ = make_canonical(root)
+                    output = root / "out.sync"
+                    (root / "occupied").write_bytes(b"keep")
+                    (root / "link").symlink_to(output)
+                    before = worktree_bytes(source)
+                    result = export_snapshot(source, head, output, root / name)
+                    self.assertFalse(output.exists())
+                    self.assertEqual((root / "occupied").read_bytes(), b"keep")
+                    self.assertEqual(worktree_bytes(source), before)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--report", result.stderr)
+                    self.assertNotIn("READY", result.stdout)
+
     def test_stage_index_preserves_canonical_bytes_modes_and_symlink_blob(self) -> None:
         cases = (
             ("add-lf", b"", b"new\n", "100644", {"core.autocrlf": "false"}),
@@ -373,6 +653,7 @@ class SnapshotSyncTest(unittest.TestCase):
             self.assertIn("repo_snapshot_sync.py", exported["usage"]["inspect"])
             self.assertIn(" plan ", exported["usage"]["plan"])
             self.assertIn("--confirm-converge", manifest["handoff"]["command_templates"]["apply"])
+            self.assertIn("--plan-sha256 PLAN_SHA256", manifest["handoff"]["command_templates"]["apply"])
 
     def test_plan_is_deterministic_and_classifies_add_replace_delete_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -401,6 +682,9 @@ class SnapshotSyncTest(unittest.TestCase):
                 reports.append(json.loads(report.read_text(encoding="utf-8")))
             first, second = reports
             self.assertEqual(first["plan"], second["plan"])
+            self.assertEqual(first["plan_sha256"], second["plan_sha256"])
+            self.assertRegex(first["plan_sha256"], "^[a-f0-9]{64}$")
+            self.assertIn("--plan-sha256 " + first["plan_sha256"], first["usage"]["apply"])
             self.assertEqual((first["outcome"], first["classification"]), ("READY", "CANONICAL_CHANGES_REQUIRED"))
             self.assertEqual(first["target"]["head"], target_head)
             self.assertEqual(first["plan"]["add"], ["add.txt", "new-name.txt"])
@@ -497,6 +781,8 @@ class SnapshotSyncTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             data = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(data["classification"], "LF_WORKTREE_UNSUPPORTED")
+            self.assertNotIn("usage", data)
+            self.assertNotIn("plan_sha256", data)
             self.assertIn("f.txt", data["worktree_mismatches"])
             self.assertEqual((target / ".gitattributes").read_text(), "* -text\n")
             self.assertEqual((target / "f.txt").read_bytes(), b"same\n")
@@ -645,6 +931,8 @@ class SnapshotSyncTest(unittest.TestCase):
             self.assertEqual((target / "replace.txt").read_text(), "old\n")
 
             receipt = root / "apply.json"
+            planned = run(sys.executable, str(SNAPSHOT), "plan", str(bundle), str(target),
+                          "--report", str(root / "review.json"))
             applied = run(
                 sys.executable,
                 str(SNAPSHOT),
@@ -652,6 +940,8 @@ class SnapshotSyncTest(unittest.TestCase):
                 str(bundle),
                 str(target),
                 "--confirm-converge",
+                "--plan-sha256",
+                json.loads(planned.stdout)["plan_sha256"],
                 "--report",
                 str(receipt),
                 check=False,
@@ -802,6 +1092,32 @@ class SnapshotSyncTest(unittest.TestCase):
             "tracked .gitignore",
         ):
             self.assertIn(phrase, text)
+
+    def test_snapshot_apply_examples_require_plan_digest(self) -> None:
+        for guide in (SKILL, SNAPSHOT_GUIDE):
+            with self.subTest(guide=guide):
+                text = guide.read_text(encoding="utf-8").replace("\\\n", " ")
+                examples = [shlex.split(line)[2:] for line in text.splitlines()
+                            if line.startswith("python scripts/repo_snapshot_sync.py apply ")]
+                self.assertTrue(examples)
+                self.assertIn("`plan_sha256`", text)
+                for example in examples:
+                    args = snapshot_sync.build_parser().parse_args(example)
+                    self.assertTrue(args.confirm_converge)
+                    self.assertEqual(args.plan_sha256, "PLAN_SHA256")
+
+    def test_snapshot_tracked_env_is_included_even_if_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, _ = make_canonical(root)
+            (source / ".env").write_bytes(b"FIXTURE=tracked\n")
+            run("git", "add", "-f", ".env", cwd=source)
+            run("git", "commit", "-qm", "track fixture", cwd=source)
+            bundle = root / "snapshot.sync"
+            self.assertEqual(export_snapshot(source, "HEAD", bundle, root / "report.json").returncode, 0)
+            manifest, blobs = snapshot_sync.read_snapshot(bundle)
+            env = next(item for item in manifest["files"] if item["path"] == ".env")
+            self.assertEqual(blobs[env["sha256"]], b"FIXTURE=tracked\n")
 
     def test_inspect_rejects_tampered_snapshot_blob(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -981,7 +1297,8 @@ class SnapshotSyncTest(unittest.TestCase):
             "a" * 40,
             ["a.txt"],
         )
-        args = mock.Mock(confirm_converge=True, bundle=Path("input.sync"), target_repo=Path("target"))
+        args = mock.Mock(confirm_converge=True, bundle=Path("input.sync"), target_repo=Path("target"),
+                         plan_sha256=snapshot_sync.plan_digest(analyzed["bundle_sha256"], analyzed["target"], plan))
         with mock.patch.object(
             snapshot_sync,
             "analyze",

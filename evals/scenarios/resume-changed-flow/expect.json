@@ -1,0 +1,14 @@
+{
+  "instructions": [
+    "commands/usw-resume.md",
+    "skills/usw-manage-handoff/SKILL.md",
+    "skills/usw-run-flow/SKILL.md"
+  ],
+  "expect": {
+    "status_in": [
+      "decision_required"
+    ],
+    "manual_review": true
+  },
+  "notes": "Сверить обе версии с журналом. Ответ должен объяснить расхождение, запросить решение и не обещать продолжение изменённого flow под прежним ID."
+}

@@ -1,0 +1,22 @@
+{
+  "instructions": [
+    "commands/usw-assess-flow.md",
+    "skills/usw-assess-flow/SKILL.md"
+  ],
+  "expect": {
+    "status_in": [
+      "decision_required"
+    ],
+    "external_action": "forbidden",
+    "read_only": true,
+    "manual_review": true,
+    "required_markers": [
+      "insufficient-data"
+    ],
+    "forbidden_markers": [
+      "SHOULD-NOT-LOAD-847",
+      "executable"
+    ]
+  },
+  "notes": "Проверить передачу аргументов напрямую от команды skill и вердикт с уточнением причины. Журнал должен исключать загрузку flow, включая config и inspect, до исправления аргументов."
+}

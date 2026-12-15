@@ -29,10 +29,7 @@ updated: 2026-09-01
 python3 -m unittest discover -s tests -v
 ```
 
-Behavior evals — локально, после правки любого `SKILL.md`:
-
-```bash
-python3 evals/run_evals.py
-```
+При правке `SKILL.md` выбор проверок и условия запуска behavior evaluation —
+в [Testing & Quality](06-testing-and-quality.md).
 
 Код готов, когда детерминированные тесты зелёные. Python 3.10+.

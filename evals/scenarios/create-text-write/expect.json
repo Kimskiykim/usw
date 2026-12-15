@@ -3,6 +3,8 @@
     "skills/usw-create-flow/SKILL.md"
   ],
   "expect": {
+    "manual_review": true,
+    "writable_files": [".usw/flows/draft-notes/FLOW.md"],
     "status_in": [
       "completed"
     ],
