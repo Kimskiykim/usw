@@ -3,7 +3,7 @@
 ## Why
 
 OpenSpec 2.2.0 при строгой проверке отклоняет шесть спецификаций из-за
-17 требований длиннее 500 символов. По [AUD-I25](../../../usw/backlog/AUD-I25.md)
+17 требований длиннее 500 символов. По [AUD-I25](https://github.com/Kimskiykim/usw/blob/ab6b8a2eb8c326ab2896570966995f31522fe7e1/usw/backlog/AUD-I25.md)
 нужно сохранить совместимость с OpenSpec 1.6.0 и все прежние гарантии.
 
 ## What Changes

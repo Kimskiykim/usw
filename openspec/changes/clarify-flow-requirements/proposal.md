@@ -16,7 +16,7 @@ OpenSpec 2.2.0 в строгом режиме отклоняет пять спе
 ## Scope
 
 Редактура длинных требований пяти спецификаций по
-[AUD-I25](../../../usw/backlog/AUD-I25.md),
+[AUD-I25](https://github.com/Kimskiykim/usw/blob/ab6b8a2eb8c326ab2896570966995f31522fe7e1/usw/backlog/AUD-I25.md),
 [пункт №11 плана](../../../docs/superpowers/plans/2026-12-15-usw-audit-remediation.md).
 
 ## Non-goals
