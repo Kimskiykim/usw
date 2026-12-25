@@ -8,7 +8,7 @@ Show возвращает хеш прочитанного документа. Sa
 
 ## Scope
 
-Только точные операции Show, Resume и Save по [AUD-F12](../../../usw/backlog/AUD-F12.md).
+Только точные операции Show, Resume и Save по [AUD-F12](https://github.com/Kimskiykim/usw/blob/604df3d2453278fcc4066eae40ea8875472f84aa/usw/backlog/AUD-F12.md).
 
 ## Non-goals
 
